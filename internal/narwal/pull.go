@@ -338,7 +338,7 @@ func imageFor(image string, stderr *os.File) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir := imageDir(r.key())
+	dir := imageDirResolved(r.key())
 	if fileExists(filepath.Join(dir, "manifest-digest")) && fileExists(filepath.Join(dir, "image.json")) {
 		return dir, nil
 	}

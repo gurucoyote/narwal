@@ -166,6 +166,21 @@ func newID() string {
 	return hex.EncodeToString(b[:])
 }
 
+// imageDirResolved follows a tag alias to the directory that holds the data.
+// "narwal tag" writes only an alias file, so every reader has to come through
+// here - a reader that opens imageDir(key) directly sees an empty image.
+func imageDirResolved(key string) string {
+	dir := imageDir(key)
+	for i := 0; i < 8; i++ {
+		b, err := os.ReadFile(filepath.Join(dir, "alias"))
+		if err != nil {
+			return dir
+		}
+		dir = imageDir(strings.TrimSpace(string(b)))
+	}
+	return dir
+}
+
 func writeBoxState(dir string, st boxState) error {
 	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {

@@ -214,8 +214,13 @@ func imageEntries() ([]imageEntry, error) {
 		if !d.IsDir() {
 			continue
 		}
-		dir := filepath.Join(imagesDir(), d.Name())
-		ref := readRefLine(dir)
+		own := filepath.Join(imagesDir(), d.Name())
+		dir := imageDirResolved(d.Name())
+		// A tag has its own ref line next to the alias; the data lives elsewhere.
+		ref := readRefLine(own)
+		if ref == "" {
+			ref = readRefLine(dir)
+		}
 		repo, tag := splitRefLine(ref)
 		digest := readTrimmed(filepath.Join(dir, "manifest-digest"))
 		size := dirSize(filepath.Join(dir, "rootfs"))
@@ -225,7 +230,7 @@ func imageEntries() ([]imageEntry, error) {
 			tags = append(tags, ref)
 		}
 		out = append(out, imageEntry{
-			ID:         shortID(digest + ref),
+			ID:         shortID(digest),
 			Repository: repo,
 			Tag:        tag,
 			RepoTags:   tags,

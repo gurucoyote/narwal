@@ -55,7 +55,7 @@ func runSave(args []string, stdout, stderr *os.File) int {
 		fmt.Fprintf(stderr, "narwal save: %v\n", err)
 		return 1
 	}
-	dir := imageDir(r.key())
+	dir := imageDirResolved(r.key())
 	cfg, err := os.ReadFile(filepath.Join(dir, "image.json"))
 	if err != nil {
 		fmt.Fprintf(stderr, "narwal save: no image %q in the store\n", image)

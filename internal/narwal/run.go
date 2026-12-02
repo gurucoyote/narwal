@@ -5,7 +5,6 @@ package narwal
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -14,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -205,72 +203,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		return 1
 	}
 
-	logFile, err := os.OpenFile(filepath.Join(dir, "log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		fmt.Fprintf(stderr, "narwal run: %v\n", err)
-		return 1
-	}
-	defer logFile.Close()
-
-	// The re-exec has to name the entry point exactly as the running binary
-	// expects it. os.Args[0] is useless here: the multicall dispatcher rewrites it
-	// to the command name ("narwal") even though the file on disk is akmesh, and
-	// a first attempt with os.Args[0] started the child with "__init", which the
-	// dispatcher refused as an unknown command. /proc/self/exe is the file.
-	exe := "/proc/self/exe"
-	childArgs := []string{"__init", dir}
-	if real, err := os.Readlink(exe); err != nil || filepath.Base(real) != "narwal" {
-		childArgs = append([]string{"narwal"}, childArgs...)
-	}
-	// A box that runs in the foreground writes where the caller looks, and into
-	// its log as well: "narwal logs NAME" works for a detached box and for one
-	// that just ended, and a foreground run must not swallow the program's
-	// output.
-	var out, errOut io.Writer = logFile, logFile
-	if !detach {
-		out = io.MultiWriter(stdout, logFile)
-		errOut = io.MultiWriter(stderr, logFile)
-	}
-	child := exec.Command(exe, childArgs...)
-	child.Stdin = stdin
-	child.Stdout = out
-	child.Stderr = errOut
-	cloneFlags := uintptr(unix.CLONE_NEWUSER | unix.CLONE_NEWPID | unix.CLONE_NEWUTS |
-		unix.CLONE_NEWIPC | unix.CLONE_NEWNS)
-	if netMode == "none" {
-		cloneFlags |= unix.CLONE_NEWNET
-	}
-	child.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags:                 cloneFlags,
-		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
-		GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
-		GidMappingsEnableSetgroups: false,
-	}
-	if err := child.Start(); err != nil {
-		fmt.Fprintf(stderr, "narwal run: start: %v\n", err)
-		os.RemoveAll(dir)
-		return 1
-	}
-
-	state := boxState{Name: name, ID: newID(), PID: child.Process.Pid, Image: image,
-		ImageID: imageIDOf(image),
-		Argv:    argv, Created: time.Now()}
-	writeBoxState(dir, state)
-
-	if detach {
-		fmt.Fprintln(stdout, name)
-		go child.Wait()
-		return 0
-	}
-	err = child.Wait()
-	code := exitCode(err)
-	if autoRM {
-		os.RemoveAll(dir)
-	} else {
-		state.ExitCode, state.Exited = code, true
-		writeBoxState(dir, state)
-	}
-	return code
+	return launchBox(dir, name, image, spec.Net, argv, detach, autoRM, "", stdin, stdout, stderr)
 }
 
 // imageIDOf is the short ID of the image a box runs, taken from the store's
@@ -280,11 +213,11 @@ func imageIDOf(image string) string {
 	if err != nil {
 		return ""
 	}
-	d := readTrimmed(filepath.Join(imageDir(r.key()), "manifest-digest"))
+	d := readTrimmed(filepath.Join(imageDirResolved(r.key()), "manifest-digest"))
 	if d == "" {
 		return ""
 	}
-	return shortID(d + image)
+	return shortID(d)
 }
 
 // imageEnv is the image environment plus what the caller set; a later value

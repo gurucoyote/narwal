@@ -29,6 +29,10 @@ Commands:
   images               list unpacked images
   load [-i DATEI]      import an image archive (docker save or OCI), also from stdin
   save IMAGE [-o DATEI] write the image as an archive docker load can read
+  tag SOURCE TARGET     give an image in the store a second name
+  inspect NAME|IMAGE    print one object as JSON, like docker inspect
+  start NAME            start a stopped box again from its spec
+  restart NAME          stop a running box and start it again
   run [flags] IMAGE [ARGS...]
                        start a box from an image
   ps [--all]           list running boxes (--all: stopped ones too)
@@ -94,6 +98,14 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 		return runStop(rest, stdout, stderr, true)
 	case "version":
 		return runVersion(rest, stdout)
+	case "tag":
+		return runTag(rest, stdout, stderr)
+	case "inspect":
+		return runInspect(rest, stdout, stderr)
+	case "start":
+		return runStart(rest, stdout, stderr, false)
+	case "restart":
+		return runStart(rest, stdout, stderr, true)
 	case "save":
 		return runSave(rest, stdout, stderr)
 	case "load":
