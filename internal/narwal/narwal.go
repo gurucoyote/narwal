@@ -1,0 +1,116 @@
+//go:build linux
+
+// Package narwal runs OCI images as short-lived boxes: pull an image from a
+// registry, start it in its own namespaces, stop it.
+//
+// No daemon, no socket, no shared database. A box is a process tree plus a
+// directory that holds its specification and its log; when the process tree is
+// gone the box is gone.
+//
+// Scope, deliberately: images, bind mounts, network none or host, several boxes
+// at once. No compose, no Docker API, no build. Those are stage 2 and they are
+// what makes the difference between this and kiri.
+package narwal
+
+import (
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+)
+
+// usage is the help text. It names the flags the code really reads.
+const usage = `Usage: narwal COMMAND
+
+Run OCI images as short-lived boxes, without a daemon.
+
+Commands:
+  pull IMAGE           fetch an image and unpack it into the store
+  images               list unpacked images
+  run [flags] IMAGE [ARGS...]
+                       start a box from an image
+  ps                   list boxes
+  logs NAME            print a box's output
+  stop NAME            stop a box
+  rm NAME              stop and forget a box
+  version              print the version
+
+Flags of run:
+  --name NAME          name the box (default: generated)
+  -d, --detach         start and return instead of waiting
+  --rm                 remove the box when it exits
+  -v SRC:DST[:ro]      bind mount SRC from the host at DST in the box (repeatable)
+  -e KEY=VALUE         set an environment variable (repeatable)
+  -w DIR               working directory inside the box
+  --net none|host      network namespace: none (loopback only) or host (default none)
+  --hostname NAME      host name inside the box
+  --rootfs DIR         run DIR as the root filesystem instead of an image
+  --shell              start /bin/sh instead of the image's command
+
+Environment:
+  NARWAL_ROOT          store directory (default: $HOME/.cache/narwal)
+`
+
+// Run is the entry point the akmesh binary reaches for "narwal".
+func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int {
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
+	sub, rest := args[0], args[1:]
+	switch sub {
+	case "pull":
+		return runPull(rest, stdout, stderr)
+	case "images":
+		return runImages(rest, stdout, stderr)
+	case "run":
+		return runRun(rest, stdin, stdout, stderr)
+	case "ps":
+		return runPS(rest, stdout, stderr)
+	case "logs":
+		return runLogs(rest, stdout, stderr)
+	case "stop":
+		return runStop(rest, stdout, stderr, false)
+	case "rm":
+		return runStop(rest, stdout, stderr, true)
+	case "version":
+		fmt.Fprintln(stdout, "narwal (akmesh) stage 1")
+		return 0
+	case "__init":
+		// Internal: the child process that becomes the box's PID 1.
+		return initBox(rest, stderr)
+	default:
+		fmt.Fprintf(stderr, "narwal: unknown command %q\n\n%s", sub, usage)
+		return 2
+	}
+}
+
+// flagValue is the one-line "flag may be written --x=v or --x v" reader.
+func flagValue(args []string, i *int, name, short string) (string, bool) {
+	a := args[*i]
+	for _, n := range []string{name, short} {
+		if n == "" {
+			continue
+		}
+		if a == n {
+			if *i+1 < len(args) {
+				*i++
+				return args[*i], true
+			}
+			return "", true
+		}
+		if strings.HasPrefix(a, n+"=") {
+			return a[len(n)+1:], true
+		}
+	}
+	return "", false
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
