@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -46,41 +47,76 @@ func splitStat(s string) []string {
 
 // runPS prints one line per box.
 func runPS(args []string, stdout, stderr *os.File) int {
-	entries, err := os.ReadDir(boxesDir())
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0
+	all, jsonOut := false, false
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "-a" || a == "--all":
+			all = true
+		case a == "--format" && i+1 < len(args):
+			i++
+			jsonOut = args[i] == "json"
+		case strings.HasPrefix(a, "--format="):
+			jsonOut = strings.TrimPrefix(a, "--format=") == "json"
 		}
+	}
+	entries, err := psEntries(all, time.Now())
+	if err != nil {
 		fmt.Fprintf(stderr, "narwal ps: %v\n", err)
 		return 1
 	}
-	w := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tPID\tIMAGE\tSTATUS\tAGE")
-	now := time.Now()
+	if jsonOut {
+		for _, e := range entries {
+			printJSONLine(stdout, e)
+		}
+		return 0
+	}
+	w := tabwriter.NewWriter(stdout, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(w, "CONTAINER ID\tIMAGE\tCOMMAND\tCREATED\tSTATUS\tPORTS\tNAMES")
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
+		cmd := e.Command
+		if len(cmd) > 20 {
+			cmd = cmd[:19] + "\u2026"
 		}
-		dir := filepath.Join(boxesDir(), e.Name())
-		st, err := readBoxState(dir)
-		if err != nil {
-			continue
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			shortOf(e.ID), e.Image, cmd, e.RunningFor, e.Status, e.Ports, e.Names)
+	}
+	return intErr(w.Flush())
+}
+
+// shortOf trims an ID the way Docker prints it in a table (12 digits).
+func shortOf(id string) string {
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
+}
+
+func runImages(args []string, stdout, stderr *os.File) int {
+	jsonOut := false
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--format" && i+1 < len(args):
+			i++
+			jsonOut = args[i] == "json"
+		case strings.HasPrefix(a, "--format="):
+			jsonOut = strings.TrimPrefix(a, "--format=") == "json"
 		}
-		if st.Name == "" {
-			st.Name = e.Name()
+	}
+	entries, err := imageEntries()
+	if err != nil {
+		fmt.Fprintf(stderr, "narwal images: %v\n", err)
+		return 1
+	}
+	if jsonOut {
+		for _, e := range entries {
+			printJSONLine(stdout, e)
 		}
-		status := "running"
-		if code, done := readExitCode(dir); done {
-			status = fmt.Sprintf("exited(%d)", code)
-			st.PID = 0
-		} else if !boxAlive(st.PID) {
-			status = "exited"
-		}
-		age := "-"
-		if !st.Created.IsZero() {
-			age = now.Sub(st.Created).Truncate(time.Second).String()
-		}
-		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\n", st.Name, st.PID, st.Image, status, age)
+		return 0
+	}
+	w := tabwriter.NewWriter(stdout, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(w, "REPOSITORY\tTAG\tIMAGE ID\tCREATED\tSIZE")
+	for _, e := range entries {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", e.Repository, e.Tag, e.ID, e.Created, e.Size)
 	}
 	return intErr(w.Flush())
 }
@@ -157,20 +193,3 @@ func runStop(args []string, stdout, stderr *os.File, remove bool) int {
 }
 
 // runImages lists what is unpacked.
-func runImages(args []string, stdout, stderr *os.File) int {
-	entries, err := os.ReadDir(imagesDir())
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0
-		}
-		fmt.Fprintf(stderr, "narwal images: %v\n", err)
-		return 1
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		fmt.Fprintln(stdout, e.Name())
-	}
-	return 0
-}

@@ -29,7 +29,8 @@ Commands:
   images               list unpacked images
   run [flags] IMAGE [ARGS...]
                        start a box from an image
-  ps                   list boxes
+  ps [--all]           list running boxes (--all: stopped ones too)
+  cp SRC DST           copy between the host and a box or an image
   logs NAME            print a box's output
   stop NAME            stop a box
   rm NAME              stop and forget a box
@@ -47,9 +48,23 @@ Flags of run:
   --rootfs DIR         run DIR as the root filesystem instead of an image
   --shell              start /bin/sh instead of the image's command
 
+Flags of ps, images and version:
+  --format json        print Docker's JSON: one object per line
+
+Flags of cp:
+  BOX:/path            a path inside a box, or inside an image that is in the store
+  -                    a tar stream on stdout (source) or stdin (destination)
+
 Environment:
   NARWAL_ROOT          store directory (default: $HOME/.cache/narwal)
 `
+
+// Version is what "narwal version" reports; keep it in step with the stage.
+const Version = "0.1.0"
+
+func versionString() string {
+	return "narwal " + Version + " (akmesh, stage 1)"
+}
 
 // Run is the entry point the akmesh binary reaches for "narwal".
 func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int {
@@ -74,8 +89,9 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 	case "rm":
 		return runStop(rest, stdout, stderr, true)
 	case "version":
-		fmt.Fprintln(stdout, "narwal (akmesh) stage 1")
-		return 0
+		return runVersion(rest, stdout)
+	case "cp":
+		return runCP(rest, stdin, stdout, stderr)
 	case "__init":
 		// Internal: the child process that becomes the box's PID 1.
 		return initBox(rest, stderr)

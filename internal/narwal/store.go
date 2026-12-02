@@ -3,6 +3,8 @@
 package narwal
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -145,12 +147,23 @@ func readImageConfig(dir string) (imageConfig, error) {
 // process without a server.
 type boxState struct {
 	Name     string    `json:"name"`
+	ID       string    `json:"id"`
 	PID      int       `json:"pid"`
 	Image    string    `json:"image"`
+	ImageID  string    `json:"image_id"`
 	Argv     []string  `json:"argv"`
 	Created  time.Time `json:"created"`
 	ExitCode int       `json:"exit_code"`
 	Exited   bool      `json:"exited"`
+}
+
+// newID is the box identifier: 64 hex digits, the same length as Docker's.
+func newID() string {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return shortID(time.Now().String())
+	}
+	return hex.EncodeToString(b[:])
 }
 
 func writeBoxState(dir string, st boxState) error {

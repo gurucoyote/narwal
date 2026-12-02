@@ -284,6 +284,11 @@ func pull(imageRef string, stderr *os.File) (string, error) {
 	if err := json.Unmarshal(mustRead(cfgTmp), &cfg); err != nil {
 		return "", fmt.Errorf("image config is not readable: %w", err)
 	}
+	// The reference as typed, so "images" can name Repository and Tag again
+	// instead of tearing the store key apart.
+	if err := os.WriteFile(filepath.Join(dir, "ref"), []byte(imageRef+"\n"), 0o644); err != nil {
+		return "", err
+	}
 	if err := os.WriteFile(filepath.Join(dir, "image.json"), mustRead(cfgTmp), 0o644); err != nil {
 		return "", err
 	}

@@ -135,13 +135,13 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 	var cfg imageConfig
 	root := rootfs
 	if image != "" {
-		dir, err := imageFor(image, stderr)
+		imgDir, err := imageFor(image, stderr)
 		if err != nil {
 			fmt.Fprintf(stderr, "narwal run: %v\n", err)
 			return 1
 		}
-		root = filepath.Join(dir, "rootfs")
-		cfg, _ = readImageConfig(dir)
+		root = filepath.Join(imgDir, "rootfs")
+		cfg, _ = readImageConfig(imgDir)
 	}
 	abs, err := filepath.Abs(root)
 	if err != nil {
@@ -252,8 +252,9 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		return 1
 	}
 
-	state := boxState{Name: name, PID: child.Process.Pid, Image: image,
-		Argv: argv, Created: time.Now()}
+	state := boxState{Name: name, ID: newID(), PID: child.Process.Pid, Image: image,
+		ImageID: imageIDOf(image),
+		Argv:    argv, Created: time.Now()}
 	writeBoxState(dir, state)
 
 	if detach {
@@ -270,6 +271,20 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		writeBoxState(dir, state)
 	}
 	return code
+}
+
+// imageIDOf is the short ID of the image a box runs, taken from the store's
+// digest so it stays stable and matches what "images" prints.
+func imageIDOf(image string) string {
+	r, err := parseRef(image)
+	if err != nil {
+		return ""
+	}
+	d := readTrimmed(filepath.Join(imageDir(r.key()), "manifest-digest"))
+	if d == "" {
+		return ""
+	}
+	return shortID(d + image)
 }
 
 // imageEnv is the image environment plus what the caller set; a later value
