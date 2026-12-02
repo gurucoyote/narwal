@@ -27,10 +27,14 @@ Run OCI images as short-lived boxes, without a daemon.
 Commands:
   pull IMAGE           fetch an image and unpack it into the store
   images               list unpacked images
+  load [-i DATEI]      import an image archive (docker save or OCI), also from stdin
+  save IMAGE [-o DATEI] write the image as an archive docker load can read
   run [flags] IMAGE [ARGS...]
                        start a box from an image
   ps [--all]           list running boxes (--all: stopped ones too)
   cp SRC DST           copy between the host and a box or an image
+  exec [-i] [-e K=V] NAME CMD [ARGS...]
+                       run a command inside a running box
   logs NAME            print a box's output
   stop NAME            stop a box
   rm NAME              stop and forget a box
@@ -90,8 +94,17 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 		return runStop(rest, stdout, stderr, true)
 	case "version":
 		return runVersion(rest, stdout)
+	case "save":
+		return runSave(rest, stdout, stderr)
+	case "load":
+		return runLoad(rest, stdin, stdout, stderr)
 	case "cp":
 		return runCP(rest, stdin, stdout, stderr)
+	case "exec":
+		return runExec(rest, stdin, stdout, stderr)
+	case "__exec":
+		// Internal: the process that joins a box's namespaces.
+		return initExec(rest, stderr)
 	case "__init":
 		// Internal: the child process that becomes the box's PID 1.
 		return initBox(rest, stderr)
