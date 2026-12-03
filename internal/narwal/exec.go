@@ -162,7 +162,7 @@ func initExec(args []string, stderr *os.File) int {
 	if nsenter, err := exec.LookPath("nsenter"); err == nil {
 		argv := append([]string{nsenter,
 			"-t", strconv.Itoa(spec.PID),
-			"-m", "-u", "-i", "-p", "-w" + spec.Cwd, "--"}, spec.Argv...)
+			"-m", "-u", "-i", "-p", "-n", "-w" + spec.Cwd, "--"}, spec.Argv...)
 		return syscallExec(argv, spec.Env, stderr)
 	}
 

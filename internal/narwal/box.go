@@ -181,6 +181,7 @@ func runStop(args []string, stdout, stderr *os.File, remove bool) int {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
+	releaseBoxNet(dir, name)
 	if remove {
 		if err := os.RemoveAll(dir); err != nil {
 			fmt.Fprintf(stderr, "narwal rm: %v\n", err)

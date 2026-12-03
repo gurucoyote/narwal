@@ -39,6 +39,15 @@ Commands:
   cp SRC DST           copy between the host and a box or an image
   exec [-i] [-e K=V] NAME CMD [ARGS...]
                        run a command inside a running box
+  network ls           list networks (--format json: one object per line)
+  network create NAME [--subnet CIDR]
+                       create a network (default 10.42.0.0/16)
+  network rm NAME      remove a network, refuses while boxes are on it
+  net-init [--net NAME] [--subnet CIDR] [--egress]
+                       one-time root step: create the bridge (--egress: also
+                       forwarding and one masquerade rule)
+  net-down [--net NAME]
+                       remove the bridge
   logs NAME            print a box's output
   stop NAME            stop a box
   rm NAME              stop and forget a box
@@ -51,7 +60,13 @@ Flags of run:
   -v SRC:DST[:ro]      bind mount SRC from the host at DST in the box (repeatable)
   -e KEY=VALUE         set an environment variable (repeatable)
   -w DIR               working directory inside the box
-  --net none|host      network namespace: none (loopback only) or host (default none)
+  -p HOST:BOX[:tcp]    publish a tcp port of the box on the host (with --net boxnet)
+  --network NAME       box network to join (default narwal0)
+  --net none|host|boxnet
+                       none: own namespace, loopback only (default)
+                       host: share the host's network (full access)
+                       boxnet: bridge network, boxes reach each other by name
+                       (needs root; -p publishes a tcp port)
   --hostname NAME      host name inside the box
   --rootfs DIR         run DIR as the root filesystem instead of an image
   --shell              start /bin/sh instead of the image's command
@@ -114,12 +129,21 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 		return runCP(rest, stdin, stdout, stderr)
 	case "exec":
 		return runExec(rest, stdin, stdout, stderr)
+	case "net-init":
+		return runNetInit(rest, stdout, stderr)
+	case "net-down":
+		return runNetDown(rest, stdout, stderr)
+	case "network":
+		return runNetwork(rest, stdout, stderr)
 	case "__exec":
 		// Internal: the process that joins a box's namespaces.
 		return initExec(rest, stderr)
 	case "__init":
 		// Internal: the child process that becomes the box's PID 1.
 		return initBox(rest, stderr)
+	case "__forward":
+		// Internal: one process per published port, dies with the box.
+		return runForward(rest, stderr)
 	default:
 		fmt.Fprintf(stderr, "narwal: unknown command %q\n\n%s", sub, usage)
 		return 2

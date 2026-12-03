@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -36,6 +37,9 @@ type runSpec struct {
 	Hostname string      `json:"hostname"`
 	Mounts   []mountSpec `json:"mounts"`
 	Net      string      `json:"net"`
+	NetName  string      `json:"net_name,omitempty"`
+	NetIP    string      `json:"net_ip,omitempty"`
+	Ports    []string    `json:"ports,omitempty"`
 }
 
 // runRun parses "narwal run" and starts the box.
@@ -51,6 +55,8 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		workdir  string
 		mounts   []mountSpec
 		envs     []string
+		ports    []string
+		network  = defaultNetName
 		image    string
 		cmdArgs  []string
 	)
@@ -89,6 +95,14 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 			envs = append(envs, v)
 			continue
 		}
+		if v, ok := flagValue(args, &i, "--publish", "-p"); ok {
+			ports = append(ports, v)
+			continue
+		}
+		if v, ok := flagValue(args, &i, "--network", ""); ok {
+			network = v
+			continue
+		}
 		switch a {
 		case "-d", "--detach":
 			detach = true
@@ -125,9 +139,33 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		fmt.Fprintln(stderr, "narwal run: name an image or pass --rootfs")
 		return 2
 	}
-	if netMode != "none" && netMode != "host" {
-		fmt.Fprintf(stderr, "narwal run: --net %q is not supported (none or host)\n", netMode)
+	if netMode != "none" && netMode != "host" && netMode != "boxnet" {
+		fmt.Fprintf(stderr, "narwal run: --net %q is not supported (none, host or boxnet)\n", netMode)
 		return 2
+	}
+	if netMode == "boxnet" && os.Geteuid() != 0 {
+		fmt.Fprintln(stderr, "narwal run: --net boxnet needs root on the host (bridge and veth); use --net none or --net host without root")
+		return 1
+	}
+	if strings.ContainsAny(network, "/: ") || network == "" || network == "." || network == ".." {
+		fmt.Fprintf(stderr, "narwal run: %q is not a valid network name\n", network)
+		return 2
+	}
+	if network != defaultNetName && netMode != "boxnet" {
+		fmt.Fprintln(stderr, "narwal run: --network needs --net boxnet")
+		return 2
+	}
+	if len(ports) > 0 {
+		if netMode != "boxnet" {
+			fmt.Fprintln(stderr, "narwal run: -p needs --net boxnet (a published port points at the box's bridge address)")
+			return 2
+		}
+		for _, p := range ports {
+			if _, _, _, _, err := splitPort(p); err != nil {
+				fmt.Fprintf(stderr, "narwal run: %v\n", err)
+				return 2
+			}
+		}
 	}
 
 	var cfg imageConfig
@@ -182,6 +220,39 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		return 1
 	}
 
+	// A boxnet box gets its address before the process starts, under the
+	// network's lock, so two parallel runs cannot draw the same one.
+	var netName, netIP string
+	if netMode == "boxnet" {
+		netName = network
+		if _, err := os.Stat(netConfigPath(netName)); err != nil {
+			fmt.Fprintf(stderr, "narwal run: network %q is not set up; run \"narwal net-init --net %s\" once as root\n", netName, netName)
+			return 1
+		}
+		c, err := loadNetConfig(netName)
+		if err != nil {
+			fmt.Fprintf(stderr, "narwal run: %v\n", err)
+			os.RemoveAll(dir)
+			return 1
+		}
+		if err := ensureBridge(c); err != nil {
+			fmt.Fprintf(stderr, "narwal run: network %s: %v (run \"narwal net-init\" once as root)\n", netName, err)
+			os.RemoveAll(dir)
+			return 1
+		}
+		if err := withNetLock(netName, func(c *netConfig) error {
+			netIP, err = allocate(c, name)
+			return err
+		}); err != nil {
+			fmt.Fprintf(stderr, "narwal run: %v\n", err)
+			os.RemoveAll(dir)
+			return 1
+		}
+		if c, err := loadNetConfig(netName); err == nil {
+			writeHosts(&c, boxesDir())
+		}
+	}
+
 	env := imageEnv(cfg.Config.Env, envs)
 	spec := runSpec{
 		Rootfs:   abs,
@@ -192,6 +263,9 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		Hostname: host,
 		Mounts:   mounts,
 		Net:      netMode,
+		NetName:  netName,
+		NetIP:    netIP,
+		Ports:    ports,
 	}
 	if err := writeSpec(dir, spec); err != nil {
 		fmt.Fprintf(stderr, "narwal run: %v\n", err)
@@ -327,6 +401,20 @@ func initBox(args []string, stderr *os.File) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "narwal: init: %v\n", err)
 		return 1
+	}
+	// A box in the bridge network has to wait until the host attached its
+	// veth, and then configures the interface itself - it owns the namespace.
+	if spec.Net == "boxnet" {
+		if err := waitNetReady(dir, 10*time.Second); err != nil {
+			fmt.Fprintf(stderr, "narwal: init: %v\n", err)
+			markExited(exitFile, 125)
+			return 125
+		}
+		if err := configureBoxNet(spec); err != nil {
+			fmt.Fprintf(stderr, "narwal: init: %v\n", err)
+			markExited(exitFile, 125)
+			return 125
+		}
 	}
 	if err := setupRoot(spec); err != nil {
 		fmt.Fprintf(stderr, "narwal: init: %v\n", err)
@@ -479,12 +567,25 @@ func setupRoot(spec runSpec) error {
 
 	// Bind mounts and the host's resolver, resolved while the host paths still
 	// exist: after the pivot there is no way back.
+	if spec.Net == "boxnet" {
+		src := filepath.Join(spec.BoxDir, hostsFileName)
+		dst := filepath.Join(newroot, "etc", "hosts")
+		os.MkdirAll(filepath.Dir(dst), 0o755)
+		if _, err := os.Stat(dst); err != nil {
+			if f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+				f.Close()
+			}
+		}
+		if err := bindFile(src, dst, false); err != nil {
+			fmt.Fprintf(os.Stderr, "narwal: /etc/hosts not mounted: %v\n", err)
+		}
+	}
 	for _, m := range spec.Mounts {
 		if err := bindInto(newroot, m); err != nil {
 			return err
 		}
 	}
-	if spec.Net == "host" {
+	if spec.Net == "host" || spec.Net == "boxnet" {
 		src, err := filepath.EvalSymlinks("/etc/resolv.conf")
 		if err == nil {
 			dst := filepath.Join(newroot, "etc/resolv.conf")
@@ -500,7 +601,6 @@ func setupRoot(spec runSpec) error {
 	} else if err := loopbackUp(); err != nil {
 		fmt.Fprintf(os.Stderr, "narwal: loopback not raised: %v\n", err)
 	}
-
 	if err := unix.Sethostname([]byte(spec.Hostname)); err != nil {
 		return fmt.Errorf("set hostname: %w", err)
 	}

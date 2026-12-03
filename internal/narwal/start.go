@@ -54,7 +54,7 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 	child.Stderr = errOut
 	cloneFlags := uintptr(unix.CLONE_NEWUSER | unix.CLONE_NEWPID | unix.CLONE_NEWUTS |
 		unix.CLONE_NEWIPC | unix.CLONE_NEWNS)
-	if netMode == "none" {
+	if netMode == "none" || netMode == "boxnet" {
 		cloneFlags |= unix.CLONE_NEWNET
 	}
 	child.SysProcAttr = &syscall.SysProcAttr{
@@ -69,6 +69,41 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 		return 1
 	}
 
+	// The box's network namespace exists now, so the host end of its veth can
+	// be created with the peer placed directly inside it. The box's init waits
+	// for net-ready before configuring eth0.
+	if netMode == "boxnet" {
+		if spec, ok := readSpecOf(dir); ok {
+			c, err := loadNetConfig(spec.NetName)
+			if err == nil {
+				// The name is recorded before the pair is created, so a
+				// half-finished attach can still be cleaned up by releaseBoxNet.
+				os.WriteFile(filepath.Join(dir, "veth"), []byte(hostVethName(name)+"\n"), 0o644)
+				err = attachVeth(name, spec.NetIP, child.Process.Pid, c)
+			}
+			if err != nil {
+				fmt.Fprintf(stderr, "narwal: %v\n", err)
+				child.Process.Kill()
+				child.Wait()
+				releaseBoxNet(dir, name)
+				return 1
+			}
+			os.WriteFile(filepath.Join(dir, "net-ready"), []byte("1\n"), 0o644)
+			if c, err := loadNetConfig(spec.NetName); err == nil {
+				writeHosts(&c, boxesDir())
+			}
+			if len(spec.Ports) > 0 {
+				if err := publishPorts(dir, spec.NetIP, spec.Ports, child.Process.Pid, stderr); err != nil {
+					fmt.Fprintf(stderr, "narwal: %v\n", err)
+					child.Process.Kill()
+					child.Wait()
+					releaseBoxNet(dir, name)
+					return 1
+				}
+			}
+		}
+	}
+
 	if id == "" {
 		id = newID()
 	}
@@ -81,11 +116,15 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 		if !quiet {
 			fmt.Fprintln(stdout, name)
 		}
-		go child.Wait()
+		go func() {
+			child.Wait()
+			releaseBoxNet(dir, name)
+		}()
 		return 0
 	}
 	err = child.Wait()
 	code := exitCode(err)
+	releaseBoxNet(dir, name)
 	if autoRM {
 		os.RemoveAll(dir)
 	} else {
@@ -93,6 +132,30 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 		writeBoxState(dir, state)
 	}
 	return code
+}
+
+// releaseBoxNet gives the box's address back and removes its veth once the box
+// is gone. Idempotent: a stop after the box ended finds nothing to undo.
+func releaseBoxNet(dir, name string) {
+	spec, ok := readSpecOf(dir)
+	if !ok || spec.Net != "boxnet" {
+		return
+	}
+	detachVeth(dir)
+	os.Remove(filepath.Join(dir, "net-ready"))
+	netName := spec.NetName
+	if netName == "" {
+		netName = defaultNetName
+	}
+	if err := withNetLock(netName, func(c *netConfig) error {
+		releaseAddress(c, name)
+		return nil
+	}); err != nil {
+		return
+	}
+	if c, err := loadNetConfig(netName); err == nil {
+		writeHosts(&c, boxesDir())
+	}
 }
 
 // runStart is "narwal start" and, with restart set, "narwal restart".
@@ -122,6 +185,39 @@ func runStart(args []string, stdout, stderr *os.File, restart bool) int {
 	if !ok {
 		fmt.Fprintf(stderr, "narwal %s: %s has no spec.json any more\n", verb, name)
 		return 1
+	}
+	// A boxnet box was given its address back when it ended; starting again
+	// reserves the same name's address afresh, so a stale IP never travels.
+	if spec.Net == "boxnet" {
+		netName := spec.NetName
+		if netName == "" {
+			netName = defaultNetName
+		}
+		c, err := loadNetConfig(netName)
+		if err != nil {
+			fmt.Fprintf(stderr, "narwal %s: %v\n", verb, err)
+			return 1
+		}
+		if err := ensureBridge(c); err != nil {
+			fmt.Fprintf(stderr, "narwal %s: network %s: %v (run \"narwal net-init\" once as root)\n", verb, netName, err)
+			return 1
+		}
+		if err := withNetLock(netName, func(c *netConfig) error {
+			var aerr error
+			spec.NetIP, aerr = allocate(c, name)
+			return aerr
+		}); err != nil {
+			fmt.Fprintf(stderr, "narwal %s: %v\n", verb, err)
+			return 1
+		}
+		spec.NetName = netName
+		if err := writeSpec(dir, spec); err != nil {
+			fmt.Fprintf(stderr, "narwal %s: %v\n", verb, err)
+			return 1
+		}
+		if c, err := loadNetConfig(netName); err == nil {
+			writeHosts(&c, boxesDir())
+		}
 	}
 	running := false
 	if _, done := readExitCode(dir); !done {

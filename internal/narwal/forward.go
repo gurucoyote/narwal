@@ -1,0 +1,137 @@
+//go:build linux
+
+package narwal
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"time"
+)
+
+// The published port runs as its own process, once per port, and ends when the
+// box ends. It is not a daemon: it is started by "narwal run -p", it dies with
+// the box, and nothing restarts it.
+//
+// Why a child and not a goroutine: a detached run returns at once, so a
+// goroutine in that process would die with the CLI while the box keeps running.
+
+// forwardArgs is the command line of a forwarder.
+type forwardArgs struct {
+	Listen string
+	Target string
+	PID    int
+}
+
+// runForward is the "__forward" entry point.
+func runForward(args []string, stderr *os.File) int {
+	var f forwardArgs
+	for i := 0; i < len(args); i++ {
+		if v, ok := flagValue(args, &i, "--listen", ""); ok {
+			f.Listen = v
+			continue
+		}
+		if v, ok := flagValue(args, &i, "--target", ""); ok {
+			f.Target = v
+			continue
+		}
+		if v, ok := flagValue(args, &i, "--pid", ""); ok {
+			f.PID, _ = strconv.Atoi(v)
+			continue
+		}
+		fmt.Fprintf(stderr, "narwal __forward: unknown argument %q\n", args[i])
+		return 2
+	}
+	if f.Listen == "" || f.Target == "" || f.PID <= 0 {
+		fmt.Fprintln(stderr, "narwal __forward: --listen, --target and --pid are required")
+		return 2
+	}
+	return forwardLoop(f, stderr)
+}
+
+// forwardLoop copies bytes both ways, one goroutine per connection, until the
+// box's process is gone.
+func forwardLoop(f forwardArgs, stderr *os.File) int {
+	ln, err := net.Listen("tcp", f.Listen)
+	if err != nil {
+		fmt.Fprintf(stderr, "narwal: publish %s: %v\n", f.Listen, err)
+		return 1
+	}
+	defer ln.Close()
+
+	done := make(chan struct{})
+	go func() {
+		for {
+			if !boxAlive(f.PID) {
+				close(done)
+				ln.Close()
+				return
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	}()
+
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			select {
+			case <-done:
+				return 0
+			default:
+			}
+			return 0
+		}
+		go func(c net.Conn) {
+			defer c.Close()
+			up, err := net.DialTimeout("tcp", f.Target, 5*time.Second)
+			if err != nil {
+				return
+			}
+			defer up.Close()
+			go func() {
+				io.Copy(up, c)
+				up.Close()
+			}()
+			io.Copy(c, up)
+		}(conn)
+	}
+}
+
+// publishPorts starts one forwarder per -p argument. The listen port is probed
+// in the caller so a busy port is an error in the run, not a silent child death.
+func publishPorts(dir, boxIP string, ports []string, pid int, stderr *os.File) error {
+	for _, spec := range ports {
+		_, hostPort, boxPort, _, err := splitPort(spec)
+		if err != nil {
+			return err
+		}
+		listen := "0.0.0.0:" + hostPort
+		probe, err := net.Listen("tcp", listen)
+		if err != nil {
+			return fmt.Errorf("-p %s: %v", spec, err)
+		}
+		probe.Close()
+
+		argv := []string{"__forward", "--listen", listen,
+			"--target", net.JoinHostPort(boxIP, boxPort), "--pid", strconv.Itoa(pid)}
+		if real, err := os.Readlink("/proc/self/exe"); err != nil || filepath.Base(real) != "narwal" {
+			argv = append([]string{"narwal"}, argv...)
+		}
+		c := exec.Command("/proc/self/exe", argv...)
+		c.Stderr = stderr
+		if err := c.Start(); err != nil {
+			return fmt.Errorf("-p %s: %v", spec, err)
+		}
+		go c.Wait()
+		os.WriteFile(filepath.Join(dir, "forward-"+hostPort), []byte(strconv.Itoa(c.Process.Pid)), 0o644)
+	}
+	return nil
+}
+
+// waitForwarders is not a kill: the forwarders end themselves when the box's
+// pid is gone. They are started per port and die with the box, so nothing here
+// has to stop them.
