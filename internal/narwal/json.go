@@ -95,8 +95,10 @@ func boxID(st boxState) string {
 }
 
 // statusParts renders Docker's "Up 3 seconds" and "Exited (0) 2 seconds ago".
-func statusParts(st boxState, running bool, code int, done bool) (state, status, runningFor string) {
-	age := time.Since(st.Created).Truncate(time.Second)
+// now is passed in so the text is reproducible in a test; the running path
+// uses it, never time.Now.
+func statusParts(st boxState, running bool, code int, done bool, now time.Time) (state, status, runningFor string) {
+	age := now.Sub(st.Created).Truncate(time.Second)
 	if age < time.Second {
 		age = 0
 	}
@@ -170,7 +172,7 @@ func psEntries(all bool, now time.Time) ([]psEntry, error) {
 		if !running && !all {
 			continue
 		}
-		state, status, runningFor := statusParts(st, running, code, done)
+		state, status, runningFor := statusParts(st, running, code, done, now)
 		out = append(out, psEntry{
 			ID:         boxID(st),
 			Names:      st.Name,
@@ -189,7 +191,6 @@ func psEntries(all bool, now time.Time) ([]psEntry, error) {
 			LocalVols:  "",
 		})
 	}
-	_ = now
 	return out, nil
 }
 

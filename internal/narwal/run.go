@@ -193,17 +193,23 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		Mounts:   mounts,
 		Net:      netMode,
 	}
-	b, err := json.MarshalIndent(spec, "", "  ")
-	if err != nil {
-		fmt.Fprintf(stderr, "narwal run: %v\n", err)
-		return 1
-	}
-	if err := os.WriteFile(filepath.Join(dir, "spec.json"), b, 0o644); err != nil {
+	if err := writeSpec(dir, spec); err != nil {
 		fmt.Fprintf(stderr, "narwal run: %v\n", err)
 		return 1
 	}
 
 	return launchBox(dir, name, image, spec.Net, argv, detach, autoRM, "", stdin, stdout, stderr)
+}
+
+// writeSpec puts the box's start parameters on disk before the process starts,
+// so that a crash still leaves behind what was attempted - and so that start
+// and restart have one shape to read.
+func writeSpec(dir string, spec runSpec) error {
+	b, err := json.MarshalIndent(spec, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "spec.json"), b, 0o644)
 }
 
 // imageIDOf is the short ID of the image a box runs, taken from the store's

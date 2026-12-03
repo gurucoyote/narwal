@@ -85,24 +85,24 @@ func runInspect(args []string, stdout, stderr *os.File) int {
 
 	if dir := boxDir(name); dirExists(dir) {
 		if doc, ok := inspectOneBox(dir, name); ok {
-			return printDoc(stdout, doc)
+			return printDoc(stdout, stderr, doc)
 		}
 		fmt.Fprintf(stderr, "narwal inspect: %s has no status\n", name)
 		return 1
 	}
 	if r, err := parseRef(name); err == nil {
 		if doc, ok := inspectOneImage(r); ok {
-			return printDoc(stdout, doc)
+			return printDoc(stdout, stderr, doc)
 		}
 	}
 	fmt.Fprintf(stderr, "narwal inspect: no such box or image %q\n", name)
 	return 1
 }
 
-func printDoc(stdout *os.File, doc any) int {
+func printDoc(stdout, stderr *os.File, doc any) int {
 	b, err := json.MarshalIndent(doc, "", "    ")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "narwal inspect: %v\n", err)
+		fmt.Fprintf(stderr, "narwal inspect: %v\n", err)
 		return 1
 	}
 	fmt.Fprintln(stdout, string(b))

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // runTag is "narwal tag": offer an image under a second name.
@@ -53,6 +52,5 @@ func runTag(args []string, stdout, stderr *os.File) int {
 		fmt.Fprintf(stderr, "narwal tag: %v\n", err)
 		return 1
 	}
-	_ = strings.TrimSpace
 	return 0
 }
