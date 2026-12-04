@@ -58,6 +58,10 @@ func firstVersion(text string) string {
 func pastaArgs(path string, pid int, ports []string) ([]string, error) {
 	args := []string{
 		"--netns", fmt.Sprintf("/proc/%d/ns/net", pid),
+		// --config-net is what makes pasta configure the box's interface at all;
+		// without it the box keeps only lo (measured 04.12.2026). --no-copy-routes
+		// keeps the host's routing table out of the box; the addresses pasta picks
+		// are checked in the same measurement.
 		"--config-net",
 		"--dns-forward", pastaDNS,
 	}
@@ -101,6 +105,9 @@ func startPasta(dir string, pid int, ports []string, stderr *os.File) error {
 		return err
 	}
 	defer log.Close()
+	// The command line is written first: when pasta does not do what the flags
+	// promise, the log says what it was asked to do.
+	fmt.Fprintf(log, "pasta %s\n", strings.Join(args, " "))
 	cmd := exec.Command(path, args...)
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
