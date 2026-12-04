@@ -42,7 +42,7 @@ type netConfig struct {
 	Boxes   map[string]string `json:"boxes"`
 }
 
-func netRoot() string      { return filepath.Join(storeRoot(), "net") }
+func netRoot() string               { return filepath.Join(storeRoot(), "net") }
 func netConfigPath(n string) string { return filepath.Join(netRoot(), n+".json") }
 func netLockPath(n string) string   { return filepath.Join(netRoot(), n+".lock") }
 
