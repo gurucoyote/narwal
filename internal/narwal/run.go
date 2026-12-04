@@ -424,6 +424,15 @@ func initBox(args []string, stderr *os.File) int {
 			return 125
 		}
 	}
+	if spec.Net == "pasta" {
+		// pasta creates the interface inside the namespace after the box started,
+		// so the box waits for it and configures its own side.
+		if err := configurePastaNet(5 * time.Second); err != nil {
+			fmt.Fprintf(stderr, "narwal: init: %v\n", err)
+			markExited(exitFile, 125)
+			return 125
+		}
+	}
 	if err := setupRoot(spec); err != nil {
 		fmt.Fprintf(stderr, "narwal: init: %v\n", err)
 		markExited(exitFile, 125)

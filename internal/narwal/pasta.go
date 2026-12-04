@@ -4,11 +4,15 @@ package narwal
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/vishvananda/netlink"
 )
 
 // pastaBinary is a variable so a test can point at a stub.
@@ -56,13 +60,12 @@ func firstVersion(text string) string {
 // its own network namespace (as with --net none); pasta joins it and runs the
 // stack in the user's own process, so no host rule and no root is needed.
 func pastaArgs(path string, pid int, ports []string) ([]string, error) {
+	// No --config-net: that copies the host's addresses and interface names into
+	// the box, so the box would answer with the host's own IP (measured
+	// 04.12.2026: eth2 192.168.178.59/24). The box configures its own side
+	// instead (configurePastaNet), the same way it does for --net boxnet.
 	args := []string{
 		"--netns", fmt.Sprintf("/proc/%d/ns/net", pid),
-		// --config-net is what makes pasta configure the box's interface at all;
-		// without it the box keeps only lo (measured 04.12.2026). --no-copy-routes
-		// keeps the host's routing table out of the box; the addresses pasta picks
-		// are checked in the same measurement.
-		"--config-net",
 		"--dns-forward", pastaDNS,
 	}
 	// Started as root, pasta drops to nobody and then cannot open the box's
@@ -152,3 +155,61 @@ func writePastaResolv(rootfs string) error {
 
 // pastaWanted reports the flag in one place, so run and start agree.
 func pastaWanted(netMode string) bool { return netMode == "pasta" }
+
+// pastaBoxAddr is the address the box gives itself; pastaDNS is the resolver and
+// pasta's gateway sits on .2, as with slirp4netns and passt's own convention.
+const (
+	pastaBoxAddr = "10.0.2.15"
+	pastaBoxMask = 24
+	pastaGateway = "10.0.2.2"
+)
+
+// configurePastaNet runs inside the box, as PID 1 of its namespaces: wait for the
+// interface pasta created, give it the address and a default route. Without this
+// the namespace has only lo (measured 04.12.2026).
+func configurePastaNet(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	var dev netlink.Link
+	for {
+		links, err := netlink.LinkList()
+		if err != nil {
+			return err
+		}
+		for _, l := range links {
+			if l.Attrs().Name != "lo" && l.Attrs().Name != boxIface {
+				dev = l
+				break
+			}
+			if l.Attrs().Name == boxIface {
+				dev = l
+				break
+			}
+		}
+		if dev != nil || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if dev == nil {
+		return fmt.Errorf("network: pasta did not create an interface within %s", timeout)
+	}
+	h, err := netlink.NewHandle()
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	ip := net.ParseIP(pastaBoxAddr)
+	addr := &netlink.Addr{IPNet: &net.IPNet{IP: ip, Mask: net.CIDRMask(pastaBoxMask, 32)}}
+	if err := h.AddrAdd(dev, addr); err != nil && !strings.Contains(fmt.Sprint(err), "file exists") {
+		return fmt.Errorf("network: address %s: %w", pastaBoxAddr, err)
+	}
+	if err := h.LinkSetUp(dev); err != nil {
+		return fmt.Errorf("network: up %s: %w", dev.Attrs().Name, err)
+	}
+	gw := net.ParseIP(pastaGateway)
+	if err := h.RouteAdd(&netlink.Route{LinkIndex: dev.Attrs().Index, Gw: gw}); err != nil &&
+		!strings.Contains(fmt.Sprint(err), "file exists") {
+		return fmt.Errorf("network: default route: %w", err)
+	}
+	return nil
+}
