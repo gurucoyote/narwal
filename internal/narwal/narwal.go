@@ -35,6 +35,9 @@ Commands:
   restart NAME          stop a running box and start it again
   run [flags] IMAGE [ARGS...]
                        start a box from an image
+  build [-t NAME] [-f DOCKERFILE] [--net MODE] [--build-arg K=V] [CONTEXT]
+                       build an image from a Dockerfile (FROM, ARG, ENV, RUN,
+                       COPY, WORKDIR, CMD, ENTRYPOINT, EXPOSE, USER, LABEL)
   ps [--all]           list running boxes (--all: stopped ones too)
   cp SRC DST           copy between the host and a box or an image
   exec [-i] [-e K=V] NAME CMD [ARGS...]
@@ -50,6 +53,7 @@ Commands:
                        one masquerade rule, so boxes can reach outside)
   net-down [--net NAME]
                        remove the bridge
+  rmi IMAGE            remove an image from the store
   logs NAME            print a box's output
   stop NAME            stop a box
   rm NAME              stop and forget a box
@@ -131,6 +135,10 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 		return runLoad(rest, stdin, stdout, stderr)
 	case "cp":
 		return runCP(rest, stdin, stdout, stderr)
+	case "rmi":
+		return runRmi(args[1:], stdout, stderr)
+	case "build":
+		return runBuild(args[1:], stdin, stdout, stderr)
 	case "exec":
 		return runExec(rest, stdin, stdout, stderr)
 	case "net-init":
