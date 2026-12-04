@@ -66,6 +66,11 @@ func pastaArgs(path string, pid int, ports []string) ([]string, error) {
 	// instead (configurePastaNet), the same way it does for --net boxnet.
 	args := []string{
 		"--netns", fmt.Sprintf("/proc/%d/ns/net", pid),
+		// No --config-net: it copies the host's address and interface name into
+		// the box (measured twice: eth2 192.168.178.59/24), and --no-copy-addrs is
+		// deprecated and ignored. The box configures its own side instead
+		// (configurePastaNet). Inbound forwarding (-t) stays silent in this mode,
+		// which is why -p is refused for pasta in run.go.
 		"--dns-forward", pastaDNS,
 	}
 	// Started as root, pasta drops to nobody and then cannot open the box's
@@ -74,6 +79,13 @@ func pastaArgs(path string, pid int, ports []string) ([]string, error) {
 	if os.Geteuid() == 0 {
 		args = append(args, "--runas", "0:0")
 	}
+	// AKMESH_PASTA_DEBUG=1 puts pasta's own log into the box's pasta.log; without
+	// it a silent forwarding problem has nothing to read.
+	if os.Getenv("AKMESH_PASTA_DEBUG") == "1" {
+		args = append(args, "--debug")
+	}
+	// ports stays empty for now; -p is refused in run.go until pasta delivers a
+	// connection into the box (acmesh-vapx).
 	for _, spec := range ports {
 		_, hostPort, boxPort, proto, err := splitPort(spec)
 		if err != nil {

@@ -164,8 +164,15 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		return 2
 	}
 	if len(ports) > 0 {
-		if netMode != "boxnet" && netMode != "pasta" {
-			fmt.Fprintln(stderr, "narwal run: -p needs --net boxnet or --net pasta")
+		if netMode == "pasta" {
+			// Measured 04.12.2026: the host socket is accepted, but no connection
+			// reaches the box, so a promise of -p here would be a lie. boxnet is
+			// the way to publish a port.
+			fmt.Fprintln(stderr, "narwal run: -p does not work with --net pasta yet; use --net boxnet to publish a port")
+			return 2
+		}
+		if netMode != "boxnet" {
+			fmt.Fprintln(stderr, "narwal run: -p needs --net boxnet")
 			return 2
 		}
 		for _, p := range ports {
