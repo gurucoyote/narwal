@@ -567,9 +567,16 @@ func setupRoot(spec runSpec) error {
 		p := filepath.Join(newroot, "dev", n.name)
 		dev := int(unix.Mkdev(n.major, n.minor))
 		if err := unix.Mknod(p, unix.S_IFCHR|0o666, dev); err != nil && !os.IsExist(err) {
-			// Without CAP_MKNOD the device nodes are missing but the box is not
-			// lost: images that need them say so when they fail.
-			continue
+			// A user namespace usually has no CAP_MKNOD, so the node cannot be
+			// created; measured 04.12.2026: the box had no /dev/null at all and a
+			// shell could not start a background command. The host's own device
+			// file is bound instead, which needs no capability.
+			if f, ferr := os.OpenFile(p, os.O_CREATE|os.O_WRONLY, 0o644); ferr == nil {
+				f.Close()
+				if berr := bindFile(filepath.Join("/dev", n.name), p, false); berr != nil {
+					fmt.Fprintf(os.Stderr, "narwal: /dev/%s not mounted: %v\n", n.name, berr)
+				}
+			}
 		}
 	}
 	if err := unix.Mount("devpts", filepath.Join(newroot, "dev/pts"), "devpts", unix.MS_NOSUID|unix.MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620"); err != nil {
