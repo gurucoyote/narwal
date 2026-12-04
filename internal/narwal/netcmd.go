@@ -112,8 +112,10 @@ func runNetwork(args []string, stdout, stderr *os.File) int {
 		}
 		name := rest[0]
 		c := defaultNetConfig(name)
+		subnetGiven := false
 		for i := 1; i < len(rest); i++ {
 			if v, ok := flagValue(rest, &i, "--subnet", ""); ok {
+				subnetGiven = true
 				c.Subnet = v
 				_, subnet, err := net.ParseCIDR(v)
 				if err != nil {
@@ -139,6 +141,22 @@ func runNetwork(args []string, stdout, stderr *os.File) int {
 			fmt.Fprintf(stderr, "narwal network create: network %q exists already\n", name)
 			return 1
 		}
+		// A new network without --subnet takes the next free one. Taking narwal0's
+		// 10.42.0.0/16 made both bridges answer on 10.42.0.1 and boxes ended up
+		// with duplicate addresses (measured 04.12.2026).
+		if !subnetGiven {
+			sub, err := freeSubnet(name)
+			if err != nil {
+				fmt.Fprintf(stderr, "narwal network create: %v\n", err)
+				return 1
+			}
+			gw, err := gatewayFor(sub)
+			if err != nil {
+				fmt.Fprintf(stderr, "narwal network create: %v\n", err)
+				return 1
+			}
+			c.Subnet, c.Gateway = sub, gw.String()
+		}
 		if _, _, err := c.parseNet(); err != nil {
 			fmt.Fprintf(stderr, "narwal network create: %v\n", err)
 			return 2
@@ -146,6 +164,17 @@ func runNetwork(args []string, stdout, stderr *os.File) int {
 		if err := saveNetConfig(c); err != nil {
 			fmt.Fprintf(stderr, "narwal network create: %v\n", err)
 			return 1
+		}
+		// The bridge is the part that needs root. As root it is built here, so a
+		// created network is usable at once; otherwise the one root step is named.
+		if os.Geteuid() == 0 {
+			if err := netInit(name, "", false); err != nil {
+				fmt.Fprintf(stderr, "narwal network create: %v\n", err)
+				return 1
+			}
+		} else {
+			fmt.Fprintf(stdout, "%s (bridge not built: run \"narwal net-init --net %s\" once as root)\n", name, name)
+			return 0
 		}
 		fmt.Fprintln(stdout, name)
 		return 0

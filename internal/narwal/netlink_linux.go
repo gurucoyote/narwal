@@ -185,6 +185,19 @@ func configureBoxNet(spec runSpec) error {
 func netInit(name, subnet string, egress bool) error {
 	var c netConfig
 	if err := withNetLock(name, func(c *netConfig) error {
+		if subnet == "" {
+			if _, err := os.Stat(netConfigPath(name)); os.IsNotExist(err) {
+				sub, err := freeSubnet(name)
+				if err != nil {
+					return err
+				}
+				gw, err := gatewayFor(sub)
+				if err != nil {
+					return err
+				}
+				c.Subnet, c.Gateway = sub, gw.String()
+			}
+		}
 		if subnet != "" {
 			if _, _, err := net.ParseCIDR(subnet); err != nil {
 				return fmt.Errorf("subnet %q: %v", subnet, err)
@@ -214,6 +227,12 @@ func netInit(name, subnet string, egress bool) error {
 		return err
 	}
 	if err := ensureBridge(c); err != nil {
+		return err
+	}
+	// With forwarding on, the host would route one network into the other: a box
+	// in narwal0 reached a box in testnet2 (measured 04.12.2026). One DROP pair
+	// per pair of bridges keeps the networks apart and says exactly what it does.
+	if err := isolateNetworks(c); err != nil {
 		return err
 	}
 	if !egress {
@@ -258,6 +277,8 @@ func netDown(name string) error {
 				h.LinkDel(l)
 			}
 		}
+		// The isolation rules for this bridge are ours as well.
+		dropIsolationRules(c.Bridge)
 		if err := h.LinkDel(br); err != nil {
 			return fmt.Errorf("delete bridge %s: %w", c.Bridge, err)
 		}
@@ -293,6 +314,72 @@ func listNetworks() ([]netConfig, error) {
 			continue
 		}
 		out = append(out, c)
+	}
+	return out, nil
+}
+
+// isolateNetworks drops traffic between this network's bridge and every other
+// narwal bridge, in both directions. Traffic on one bridge never passes FORWARD,
+// so a single network keeps talking to itself.
+func isolateNetworks(c netConfig) error {
+	others, err := otherBridges(c.Bridge)
+	if err != nil {
+		return err
+	}
+	for _, b := range others {
+		for _, dir := range [][2]string{{c.Bridge, b}, {b, c.Bridge}} {
+			rule := []string{"-C", "FORWARD", "-i", dir[0], "-o", dir[1], "-j", "DROP"}
+			if exec.Command("iptables", rule...).Run() == nil {
+				continue
+			}
+			add := []string{"-A", "FORWARD", "-i", dir[0], "-o", dir[1], "-j", "DROP"}
+			if out, err := exec.Command("iptables", add...).CombinedOutput(); err != nil {
+				return fmt.Errorf("separate %s from %s: %v: %s", dir[0], dir[1], err, strings.TrimSpace(string(out)))
+			}
+		}
+	}
+	return nil
+}
+
+// dropIsolationRules removes the DROP pairs that mention this bridge: a network
+// that is gone must not leave rules behind that nobody can explain.
+func dropIsolationRules(bridge string) {
+	others, err := otherBridges(bridge)
+	if err != nil {
+		return
+	}
+	for _, b := range others {
+		for _, dir := range [][2]string{{bridge, b}, {b, bridge}} {
+			exec.Command("iptables", "-D", "FORWARD", "-i", dir[0], "-o", dir[1], "-j", "DROP").Run()
+		}
+	}
+}
+
+// otherBridges returns the narwal bridges that are not this one: those in the
+// network configs and those the host actually has.
+func otherBridges(self string) ([]string, error) {
+	seen := map[string]bool{self: true}
+	var out []string
+	paths, err := filepath.Glob(filepath.Join(netRoot(), "*.json"))
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range paths {
+		name := strings.TrimSuffix(filepath.Base(p), ".json")
+		c, err := loadNetConfig(name)
+		if err != nil || c.Bridge == "" || seen[c.Bridge] {
+			continue
+		}
+		seen[c.Bridge] = true
+		out = append(out, c.Bridge)
+	}
+	if ifaces, err := net.Interfaces(); err == nil {
+		for _, i := range ifaces {
+			if strings.HasPrefix(i.Name, "nw") && !seen[i.Name] {
+				seen[i.Name] = true
+				out = append(out, i.Name)
+			}
+		}
 	}
 	return out, nil
 }

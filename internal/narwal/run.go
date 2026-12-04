@@ -165,9 +165,10 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 	}
 	if len(ports) > 0 {
 		if netMode == "pasta" {
-			// Measured with pasta 2025_06_11 and 2026_10_02: the host socket is
-			// accepted, but no connection reaches the box (not even the host's own
-			// loopback listener receives it), so a promise of -p would be a lie.
+			// pasta gets -t on its command line, the host listener exists, but no
+			// connection arrives in the box (measured 04.12.2026 with pasta
+			// 2025_06_11 and 2026_10_02: the box's nc saw nothing, pasta --debug
+			// logged no inbound event). boxnet publishes ports for real.
 			fmt.Fprintln(stderr, "narwal run: -p does not work with --net pasta yet; use --net boxnet to publish a port")
 			return 2
 		}

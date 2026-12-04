@@ -92,8 +92,16 @@ func forwardLoop(f forwardArgs, stderr *os.File) int {
 				return
 			}
 			defer up.Close()
+			// Half-close, never Close: a client that is done sending (curl with
+			// a short body, busybox nc with piped stdin) would otherwise have the
+			// target connection closed before the answer arrives. Measured
+			// 04.12.2026: through the forwarder nothing came back, directly it did.
 			go func() {
 				io.Copy(up, c)
+				if t, ok := up.(*net.TCPConn); ok {
+					t.CloseWrite()
+					return
+				}
 				up.Close()
 			}()
 			io.Copy(c, up)
@@ -122,7 +130,17 @@ func publishPorts(dir, boxIP string, ports []string, pid int, stderr *os.File) e
 			argv = append([]string{"narwal"}, argv...)
 		}
 		c := exec.Command("/proc/self/exe", argv...)
-		c.Stderr = stderr
+		// The forwarder outlives this call in detach mode. Handing it our own
+		// stderr would keep the caller's pipe open and make "narwal run -d | ..."
+		// hang until the box ends (measured 04.12.2026), so it writes its own log.
+		fwdLog, err := os.OpenFile(filepath.Join(dir, "forward-"+hostPort+".log"),
+			os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err == nil {
+			defer fwdLog.Close()
+			c.Stderr = fwdLog
+		} else {
+			c.Stderr = stderr
+		}
 		if err := c.Start(); err != nil {
 			return fmt.Errorf("-p %s: %v", spec, err)
 		}

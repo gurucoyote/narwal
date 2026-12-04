@@ -325,3 +325,64 @@ func splitPort(spec string) (hostIP, hostPort, boxPort, proto string, err error)
 	}
 	return hostIP, hostPort, boxPort, proto, nil
 }
+
+// freeSubnet returns a subnet no other narwal network uses. Without this a new
+// network silently took narwal0's 10.42.0.0/16, so both bridges carried the same
+// gateway address and boxes ended up with duplicate IPs (measured 04.12.2026).
+func freeSubnet(except string) (string, error) {
+	var used []*net.IPNet
+	paths, err := filepath.Glob(filepath.Join(netRoot(), "*.json"))
+	if err != nil {
+		return "", err
+	}
+	for _, p := range paths {
+		name := strings.TrimSuffix(filepath.Base(p), ".json")
+		if name == except {
+			continue
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var c netConfig
+		if err := json.Unmarshal(b, &c); err != nil || c.Subnet == "" {
+			continue
+		}
+		if _, ipnet, err := net.ParseCIDR(c.Subnet); err == nil {
+			used = append(used, ipnet)
+		}
+	}
+	// The bridge itself is the second witness: narwal0 has a config file only
+	// after "net-init", but its bridge with 10.42.0.1 exists either way.
+	if ifaces, err := net.Interfaces(); err == nil {
+		for _, iface := range ifaces {
+			addrs, err := iface.Addrs()
+			if err != nil {
+				continue
+			}
+			for _, a := range addrs {
+				if ipnet, ok := a.(*net.IPNet); ok && ipnet.IP.To4() != nil {
+					used = append(used, ipnet)
+				}
+			}
+		}
+	}
+	for i := 42; i <= 200; i++ {
+		cand := fmt.Sprintf("10.%d.0.0/16", i)
+		_, ipnet, err := net.ParseCIDR(cand)
+		if err != nil {
+			continue
+		}
+		taken := false
+		for _, u := range used {
+			if ipnet.Contains(u.IP) || u.Contains(ipnet.IP) {
+				taken = true
+				break
+			}
+		}
+		if !taken {
+			return cand, nil
+		}
+	}
+	return "", fmt.Errorf("no free subnet left for network %s; pass --subnet", except)
+}

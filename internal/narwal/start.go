@@ -49,7 +49,18 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 		errOut = io.MultiWriter(stderr, logFile)
 	}
 	child := exec.Command(exe, childArgs...)
-	child.Stdin = stdin
+	// A detached box must not hold the caller's stdin: a harness that pipes its
+	// own output would otherwise wait for the box to end (acmesh-vapx).
+	if detach {
+		if devNull, err := os.OpenFile("/dev/null", os.O_RDONLY, 0); err == nil {
+			defer devNull.Close()
+			child.Stdin = devNull
+		} else {
+			child.Stdin = stdin
+		}
+	} else {
+		child.Stdin = stdin
+	}
 	child.Stdout = out
 	child.Stderr = errOut
 	cloneFlags := uintptr(unix.CLONE_NEWUSER | unix.CLONE_NEWPID | unix.CLONE_NEWUTS |
