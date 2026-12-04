@@ -295,7 +295,7 @@ func TestRunRejectsWhatItCannotDo(t *testing.T) {
 		nil  bool
 		want string
 	}{
-		{"unsupported net", []string{"--net", "quatsch", "alpine"}, false, "none, host or boxnet"},
+		{"unsupported net", []string{"--net", "quatsch", "alpine"}, false, "none, host, boxnet or pasta"},
 		{"unknown flag", []string{"--bogus", "alpine"}, false, "unknown flag"},
 		{"no image", nil, false, "name an image or pass --rootfs"},
 	}

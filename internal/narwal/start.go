@@ -54,7 +54,7 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 	child.Stderr = errOut
 	cloneFlags := uintptr(unix.CLONE_NEWUSER | unix.CLONE_NEWPID | unix.CLONE_NEWUTS |
 		unix.CLONE_NEWIPC | unix.CLONE_NEWNS)
-	if netMode == "none" || netMode == "boxnet" {
+	if netMode == "none" || netMode == "boxnet" || netMode == "pasta" {
 		cloneFlags |= unix.CLONE_NEWNET
 	}
 	child.SysProcAttr = &syscall.SysProcAttr{
@@ -104,6 +104,21 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 		}
 	}
 
+	if netMode == "pasta" {
+		if spec, ok := readSpecOf(dir); ok {
+			if err := writePastaResolv(spec.Rootfs); err != nil {
+				fmt.Fprintf(stderr, "narwal: %v\n", err)
+			}
+			if err := startPasta(dir, child.Process.Pid, spec.Ports, stderr); err != nil {
+				fmt.Fprintf(stderr, "narwal: %v\n", err)
+				child.Process.Kill()
+				child.Wait()
+				os.RemoveAll(dir)
+				return 1
+			}
+		}
+	}
+
 	if id == "" {
 		id = newID()
 	}
@@ -139,6 +154,9 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 func releaseBoxNet(dir, name string) {
 	spec, ok := readSpecOf(dir)
 	if !ok || spec.Net != "boxnet" {
+		if ok && spec.Net == "pasta" {
+			stopPasta(dir, os.Stderr)
+		}
 		return
 	}
 	detachVeth(dir)

@@ -139,9 +139,17 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		fmt.Fprintln(stderr, "narwal run: name an image or pass --rootfs")
 		return 2
 	}
-	if netMode != "none" && netMode != "host" && netMode != "boxnet" {
-		fmt.Fprintf(stderr, "narwal run: --net %q is not supported (none, host or boxnet)\n", netMode)
+	if netMode != "none" && netMode != "host" && netMode != "boxnet" && netMode != "pasta" {
+		fmt.Fprintf(stderr, "narwal run: --net %q is not supported (none, host, boxnet or pasta)\n", netMode)
 		return 2
+	}
+	if netMode == "pasta" {
+		// Fail before the box exists: a box without the network it was promised
+		// is worse than a clear refusal (acmesh-vapx).
+		if _, err := pastaPath(); err != nil {
+			fmt.Fprintf(stderr, "narwal run: %v\n", err)
+			return 1
+		}
 	}
 	if netMode == "boxnet" && os.Geteuid() != 0 {
 		fmt.Fprintln(stderr, "narwal run: --net boxnet needs root on the host (bridge and veth); use --net none or --net host without root")
@@ -156,8 +164,8 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		return 2
 	}
 	if len(ports) > 0 {
-		if netMode != "boxnet" {
-			fmt.Fprintln(stderr, "narwal run: -p needs --net boxnet (a published port points at the box's bridge address)")
+		if netMode != "boxnet" && netMode != "pasta" {
+			fmt.Fprintln(stderr, "narwal run: -p needs --net boxnet or --net pasta")
 			return 2
 		}
 		for _, p := range ports {
