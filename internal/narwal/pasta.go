@@ -69,8 +69,9 @@ func pastaArgs(path string, pid int, ports []string) ([]string, error) {
 		// No --config-net: it copies the host's address and interface name into
 		// the box (measured twice: eth2 192.168.178.59/24), and --no-copy-addrs is
 		// deprecated and ignored. The box configures its own side instead
-		// (configurePastaNet). Inbound forwarding (-t) stays silent in this mode,
-		// which is why -p is refused for pasta in run.go.
+		// (configurePastaNet); -p stays refused for pasta until pasta delivers an
+		// inbound connection into the box (measured with pasta 2025_06_11 and
+		// 2026_10_02, both silent).
 		"--dns-forward", pastaDNS,
 	}
 	// Started as root, pasta drops to nobody and then cannot open the box's
