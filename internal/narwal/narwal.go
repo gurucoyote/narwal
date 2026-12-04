@@ -41,11 +41,13 @@ Commands:
                        run a command inside a running box
   network ls           list networks (--format json: one object per line)
   network create NAME [--subnet CIDR]
-                       create a network (default 10.42.0.0/16)
+                       create a network (a free 10.x.0.0/16 unless --subnet is
+                       given; as root the bridge is built at once)
   network rm NAME      remove a network, refuses while boxes are on it
   net-init [--net NAME] [--subnet CIDR] [--egress]
-                       one-time root step: create the bridge (--egress: also
-                       forwarding and one masquerade rule)
+                       one-time root step: create the bridge, separate it from
+                       the other narwal networks (--egress: also forwarding and
+                       one masquerade rule, so boxes can reach outside)
   net-down [--net NAME]
                        remove the bridge
   logs NAME            print a box's output
@@ -60,13 +62,15 @@ Flags of run:
   -v SRC:DST[:ro]      bind mount SRC from the host at DST in the box (repeatable)
   -e KEY=VALUE         set an environment variable (repeatable)
   -w DIR               working directory inside the box
-  -p HOST:BOX[:tcp]    publish a tcp port of the box on the host (with --net boxnet)
-  --network NAME       box network to join (default narwal0)
-  --net none|host|boxnet
+  -p HOST:BOX[:tcp]    publish a port of the box on the host (--net boxnet or pasta)
+  --network NAME       box network to join (default narwal0, only with --net boxnet)
+  --net none|host|boxnet|pasta
                        none: own namespace, loopback only (default)
                        host: share the host's network (full access)
                        boxnet: bridge network, boxes reach each other by name
-                       (needs root; -p publishes a tcp port)
+                       (needs root; -p publishes a port)
+                       pasta: userland network, no host rule needed; the box gets
+                       10.0.2.15, the host is 10.0.2.2; -p publishes a port
   --hostname NAME      host name inside the box
   --rootfs DIR         run DIR as the root filesystem instead of an image
   --shell              start /bin/sh instead of the image's command

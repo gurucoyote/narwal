@@ -4,15 +4,11 @@ package narwal
 
 import (
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
-
-	"github.com/vishvananda/netlink"
 )
 
 // pastaBinary is a variable so a test can point at a stub.
@@ -64,14 +60,19 @@ func pastaArgs(path string, pid int, ports []string) ([]string, error) {
 	// the box, so the box would answer with the host's own IP (measured
 	// 04.12.2026: eth2 192.168.178.59/24). The box configures its own side
 	// instead (configurePastaNet), the same way it does for --net boxnet.
+	// --config-net with an explicit address, the way podman does it
+	// (containers/common libnetwork/pasta: cmdArgs := []string{"--config-net"}).
+	// The address is not optional: pasta only knows where to deliver an inbound
+	// connection when it configured the guest itself. Without --config-net the box
+	// had its own address but pasta had never heard of it, so every published port
+	// accepted on the host and died there (measured 04.12.2026). Passing -a/-g
+	// keeps the host's address out of the box, which a bare --config-net copies
+	// (measured: eth2 192.168.178.59/24).
 	args := []string{
 		"--netns", fmt.Sprintf("/proc/%d/ns/net", pid),
-		// No --config-net: it copies the host's address and interface name into
-		// the box (measured twice: eth2 192.168.178.59/24), and --no-copy-addrs is
-		// deprecated and ignored. The box configures its own side instead
-		// (configurePastaNet); -p stays refused for pasta until pasta delivers an
-		// inbound connection into the box (measured with pasta 2025_06_11 and
-		// 2026_10_02, both silent).
+		"--config-net",
+		"-a", pastaBoxAddr + "/24",
+		"-g", pastaGateway,
 		"--dns-forward", pastaDNS,
 	}
 	// Started as root, pasta drops to nobody and then cannot open the box's
@@ -166,63 +167,12 @@ func writePastaResolv(rootfs string) error {
 	return os.WriteFile(path, []byte("nameserver "+pastaDNS+"\n"), 0o644)
 }
 
-// pastaWanted reports the flag in one place, so run and start agree.
-func pastaWanted(netMode string) bool { return netMode == "pasta" }
-
 // pastaBoxAddr is the address the box gives itself; pastaDNS is the resolver and
 // pasta's gateway sits on .2, as with slirp4netns and passt's own convention.
 const (
 	pastaBoxAddr = "10.0.2.15"
-	pastaBoxMask = 24
 	pastaGateway = "10.0.2.2"
 )
 
-// configurePastaNet runs inside the box, as PID 1 of its namespaces: wait for the
-// interface pasta created, give it the address and a default route. Without this
-// the namespace has only lo (measured 04.12.2026).
-func configurePastaNet(timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	var dev netlink.Link
-	for {
-		links, err := netlink.LinkList()
-		if err != nil {
-			return err
-		}
-		for _, l := range links {
-			if l.Attrs().Name != "lo" && l.Attrs().Name != boxIface {
-				dev = l
-				break
-			}
-			if l.Attrs().Name == boxIface {
-				dev = l
-				break
-			}
-		}
-		if dev != nil || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if dev == nil {
-		return fmt.Errorf("network: pasta did not create an interface within %s", timeout)
-	}
-	h, err := netlink.NewHandle()
-	if err != nil {
-		return err
-	}
-	defer h.Close()
-	ip := net.ParseIP(pastaBoxAddr)
-	addr := &netlink.Addr{IPNet: &net.IPNet{IP: ip, Mask: net.CIDRMask(pastaBoxMask, 32)}}
-	if err := h.AddrAdd(dev, addr); err != nil && !strings.Contains(fmt.Sprint(err), "file exists") {
-		return fmt.Errorf("network: address %s: %w", pastaBoxAddr, err)
-	}
-	if err := h.LinkSetUp(dev); err != nil {
-		return fmt.Errorf("network: up %s: %w", dev.Attrs().Name, err)
-	}
-	gw := net.ParseIP(pastaGateway)
-	if err := h.RouteAdd(&netlink.Route{LinkIndex: dev.Attrs().Index, Gw: gw}); err != nil &&
-		!strings.Contains(fmt.Sprint(err), "file exists") {
-		return fmt.Errorf("network: default route: %w", err)
-	}
-	return nil
-}
+// pastaWanted reports the flag in one place, so run and start agree.
+func pastaWanted(netMode string) bool { return netMode == "pasta" }

@@ -164,15 +164,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		return 2
 	}
 	if len(ports) > 0 {
-		if netMode == "pasta" {
-			// pasta gets -t on its command line, the host listener exists, but no
-			// connection arrives in the box (measured 04.12.2026 with pasta
-			// 2025_06_11 and 2026_10_02: the box's nc saw nothing, pasta --debug
-			// logged no inbound event). boxnet publishes ports for real.
-			fmt.Fprintln(stderr, "narwal run: -p does not work with --net pasta yet; use --net boxnet to publish a port")
-			return 2
-		}
-		if netMode != "boxnet" {
+		if netMode != "boxnet" && netMode != "pasta" {
 			fmt.Fprintln(stderr, "narwal run: -p needs --net boxnet")
 			return 2
 		}
@@ -427,15 +419,6 @@ func initBox(args []string, stderr *os.File) int {
 			return 125
 		}
 		if err := configureBoxNet(spec); err != nil {
-			fmt.Fprintf(stderr, "narwal: init: %v\n", err)
-			markExited(exitFile, 125)
-			return 125
-		}
-	}
-	if spec.Net == "pasta" {
-		// pasta creates the interface inside the namespace after the box started,
-		// so the box waits for it and configures its own side.
-		if err := configurePastaNet(5 * time.Second); err != nil {
 			fmt.Fprintf(stderr, "narwal: init: %v\n", err)
 			markExited(exitFile, 125)
 			return 125
