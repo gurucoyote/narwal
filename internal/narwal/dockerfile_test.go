@@ -69,3 +69,32 @@ func TestExpandArgs(t *testing.T) {
 		}
 	}
 }
+
+// Multi-stage: the second FROM is a new stage, not an error, and a name after AS
+// is what COPY --from uses.
+func TestParseDockerfileMultiStage(t *testing.T) {
+	src := `FROM golang:1.23 AS build
+RUN go build -o /app ./cmd/x
+FROM alpine:3.20
+COPY --from=build /app /usr/local/bin/app
+CMD ["/usr/local/bin/app"]
+`
+	ins, err := parseDockerfile(strings.NewReader(src))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(ins) != 5 {
+		t.Fatalf("want 5 instructions, got %d: %#v", len(ins), ins)
+	}
+	base, name := splitFrom(ins[0].args)
+	if base != "golang:1.23" || name != "build" {
+		t.Fatalf("splitFrom(%q) = %q, %q", ins[0].args, base, name)
+	}
+	base, name = splitFrom("alpine:3.20 as Bau")
+	if base != "alpine:3.20" || name != "Bau" {
+		t.Fatalf("splitFrom with lower case as: %q, %q", base, name)
+	}
+	if base, name := splitFrom("alpine:3.20"); base != "alpine:3.20" || name != "" {
+		t.Fatalf("splitFrom without AS: %q, %q", base, name)
+	}
+}

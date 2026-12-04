@@ -121,107 +121,150 @@ func runBuild(args []string, stdin, stdout, stderr *os.File) int {
 	return 0
 }
 
-// buildImage walks the instructions and produces the store entry. The work
-// happens in a staging directory that is moved into place at the end, so a
-// failed build leaves no half image behind.
+// stage is one FROM block of a Dockerfile: its own rootfs, its own image
+// configuration, and a name when the Dockerfile gives it one (FROM ... AS build).
+type stage struct {
+	name   string
+	rootfs string // the directory being built
+	cfg    imageConfig
+	dir    string // the staging directory; rootfs lives inside it
+}
+
+// buildImage walks the instructions stage by stage and produces the store entry.
+// Every stage builds in its own staging directory that is moved into place at the
+// end, so a failed build leaves no half image behind. Only the last stage becomes
+// the image; the earlier ones are only there for COPY --from.
 func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdout, stderr *os.File) (string, error) {
+	// ARG before the first FROM is global and may be used by FROM itself.
 	vars := map[string]string{}
 	for k, v := range opts.BuildArgs {
 		vars[k] = v
 	}
-	// ARG before FROM may only be used by FROM, as in docker.
-	for _, in := range ins {
-		if in.name != "ARG" {
+	firstFrom := -1
+	for i, in := range ins {
+		if in.name == "FROM" {
+			firstFrom = i
 			break
+		}
+	}
+	if firstFrom < 0 {
+		return "", fmt.Errorf("the Dockerfile has no FROM")
+	}
+	for _, in := range ins[:firstFrom] {
+		if in.name != "ARG" {
+			continue
 		}
 		name, def, hasDefault := strings.Cut(in.args, "=")
 		name = strings.TrimSpace(name)
-		def = strings.TrimSpace(def)
-		if _, given := vars[name]; !given {
-			if hasDefault {
-				vars[name] = expandArgs(def, vars)
-			} else {
-				vars[name] = ""
-			}
+		if _, given := vars[name]; given {
+			continue
+		}
+		if hasDefault {
+			vars[name] = expandArgs(strings.TrimSpace(def), vars)
+		} else {
+			vars[name] = ""
 		}
 	}
 
-	base := ""
-	cfg := imageConfig{}
-	cfg.Architecture = "amd64"
-	cfg.OS = "linux"
-	for _, in := range ins {
-		if in.name == "FROM" {
-			base = expandArgs(in.args, vars)
-			if base == "" || strings.Contains(base, " ") {
-				return "", fmt.Errorf("line %d: FROM takes one image", in.line)
-			}
-			break
-		}
-	}
-	if base == "" {
-		return "", fmt.Errorf("the Dockerfile has no FROM")
-	}
-	baseDir, err := imageForBuild(base, stderr)
-	if err != nil {
+	if err := os.MkdirAll(filepath.Join(storeRoot(), "build"), 0o755); err != nil {
 		return "", err
 	}
-	if c, err := readImageConfig(baseDir); err == nil {
-		cfg.Architecture, cfg.OS = c.Architecture, c.OS
-		cfg.Config = c.Config
+	stages := map[string]*stage{}
+	var order []*stage
+	cleanup := func() {
+		for _, st := range order {
+			os.RemoveAll(st.dir)
+		}
 	}
 
-	id := randomID()
-	staging := filepath.Join(imagesDir(), id+".building")
-	rootfs := filepath.Join(staging, "rootfs")
-	os.RemoveAll(staging)
-	if err := os.MkdirAll(rootfs, 0o755); err != nil {
-		return "", err
-	}
-	fail := func(err error) (string, error) {
-		os.RemoveAll(staging)
-		return "", err
-	}
-	if err := copyTreeKeepLinks(filepath.Join(baseDir, "rootfs"), rootfs); err != nil {
-		return fail(fmt.Errorf("copy the base image: %w", err))
-	}
-	fmt.Fprintf(stdout, "Step 1/%d: base %s\n", len(ins), base)
-
-	seenBase := false
-	// ENV is both a build variable and part of the image, so it lives in two
-	// places; config.Config.Env keeps docker's order, later values win.
-	envIndex := map[string]int{}
-	for i, kv := range cfg.Config.Env {
-		if k, _, ok := strings.Cut(kv, "="); ok {
-			envIndex[k] = i
-		}
-	}
-	setEnv := func(k, v string) {
-		if i, ok := envIndex[k]; ok {
-			cfg.Config.Env[i] = k + "=" + v
-			return
-		}
-		envIndex[k] = len(cfg.Config.Env)
-		cfg.Config.Env = append(cfg.Config.Env, k+"="+v)
-	}
-	step := 1
-	for _, in := range ins {
+	step, total := 0, len(ins)
+	stageIdx := -1
+	var cur *stage
+	for i := 0; i < len(ins); i++ {
+		in := ins[i]
 		step++
 		args := expandArgs(in.args, vars)
+		if in.name == "FROM" {
+			base, name := splitFrom(args)
+			if base == "" || strings.Contains(base, " ") {
+				cleanup()
+				return "", fmt.Errorf("line %d: FROM takes one image", in.line)
+			}
+			st := &stage{name: name}
+			dir, err := os.MkdirTemp(filepath.Join(storeRoot(), "build"), "stage-")
+			if err != nil {
+				cleanup()
+				return "", err
+			}
+			st.dir = dir
+			st.rootfs = filepath.Join(dir, "rootfs")
+			if err := os.MkdirAll(st.rootfs, 0o755); err != nil {
+				cleanup()
+				return "", err
+			}
+			st.cfg.Architecture, st.cfg.OS = "amd64", "linux"
+			if prev, ok := stages[base]; ok {
+				// FROM <stage>: continue on the earlier stage's filesystem.
+				if err := copyTreeKeepLinks(prev.rootfs, st.rootfs); err != nil {
+					cleanup()
+					return "", fmt.Errorf("line %d: FROM %s: %w", in.line, base, err)
+				}
+				st.cfg = prev.cfg
+			} else {
+				baseDir, err := imageForBuild(base, stderr)
+				if err != nil {
+					cleanup()
+					return "", fmt.Errorf("line %d: %w", in.line, err)
+				}
+				if err := copyTreeKeepLinks(filepath.Join(baseDir, "rootfs"), st.rootfs); err != nil {
+					cleanup()
+					return "", fmt.Errorf("line %d: copy the base image: %w", in.line, err)
+				}
+				if c, err := readImageConfig(baseDir); err == nil {
+					st.cfg.Architecture, st.cfg.OS = c.Architecture, c.OS
+					st.cfg.Config = c.Config
+				}
+			}
+			stageIdx++
+			fmt.Fprintf(stdout, "Step %d/%d: FROM %s\n", step, total, args)
+			if name != "" {
+				stages[name] = st
+			}
+			cur = st
+			order = append(order, st)
+			continue
+		}
+		if cur == nil {
+			cleanup()
+			return "", fmt.Errorf("line %d: %s before any FROM", in.line, in.name)
+		}
+		cfg := &cur.cfg
+		envIndex := map[string]int{}
+		for k, kv := range cfg.Config.Env {
+			if key, _, ok := strings.Cut(kv, "="); ok {
+				envIndex[key] = k
+			}
+		}
 		switch in.name {
 		case "ARG":
 			name, def, hasDefault := strings.Cut(args, "=")
 			name = strings.TrimSpace(name)
-			if _, given := opts.BuildArgs[name]; !given {
-				if hasDefault {
-					vars[name] = expandArgs(strings.TrimSpace(def), vars)
-				} else if _, ok := vars[name]; !ok {
-					vars[name] = ""
-				}
+			if _, given := opts.BuildArgs[name]; given {
+				continue
+			}
+			if hasDefault {
+				vars[name] = expandArgs(strings.TrimSpace(def), vars)
+			} else if _, ok := vars[name]; !ok {
+				vars[name] = ""
 			}
 		case "ENV":
 			for k, v := range parseEnvPairs(args) {
-				setEnv(k, v)
+				if idx, ok := envIndex[k]; ok {
+					cfg.Config.Env[idx] = k + "=" + v
+				} else {
+					envIndex[k] = len(cfg.Config.Env)
+					cfg.Config.Env = append(cfg.Config.Env, k+"="+v)
+				}
 				vars[k] = v
 			}
 		case "WORKDIR":
@@ -230,33 +273,38 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 				dir = filepath.Join(cfg.Config.WorkingDir, dir)
 			}
 			cfg.Config.WorkingDir = dir
-			if err := os.MkdirAll(filepath.Join(rootfs, dir), 0o755); err != nil {
-				return fail(err)
+			if err := os.MkdirAll(filepath.Join(cur.rootfs, dir), 0o755); err != nil {
+				cleanup()
+				return "", err
 			}
 		case "COPY":
-			if err := doCopy(args, ctxDir, rootfs); err != nil {
-				return fail(fmt.Errorf("line %d: COPY: %w", in.line, err))
+			if err := doCopy(args, ctxDir, cur.rootfs, stages); err != nil {
+				cleanup()
+				return "", fmt.Errorf("line %d: COPY: %w", in.line, err)
 			}
 		case "RUN":
-			fmt.Fprintf(stdout, "Step %d/%d: RUN %s\n", step, len(ins), args)
+			fmt.Fprintf(stdout, "Step %d/%d: RUN %s\n", step, total, args)
 			env := append([]string{}, cfg.Config.Env...)
 			cwd := cfg.Config.WorkingDir
 			if cwd == "" {
 				cwd = "/"
 			}
-			if err := runInRootfs(rootfs, args, env, cwd, cfg.Config.User, opts.Net, stdin, stdout, stderr); err != nil {
-				return fail(fmt.Errorf("line %d: RUN %s: %w", in.line, args, err))
+			if err := runInRootfs(cur.rootfs, args, env, cwd, cfg.Config.User, opts.Net, stdin, stdout, stderr); err != nil {
+				cleanup()
+				return "", fmt.Errorf("line %d: RUN %s: %w", in.line, args, err)
 			}
 		case "CMD":
 			argv, err := parseCmdArg(args)
 			if err != nil {
-				return fail(fmt.Errorf("line %d: CMD: %w", in.line, err))
+				cleanup()
+				return "", fmt.Errorf("line %d: CMD: %w", in.line, err)
 			}
 			cfg.Config.Cmd = argv
 		case "ENTRYPOINT":
 			argv, err := parseCmdArg(args)
 			if err != nil {
-				return fail(fmt.Errorf("line %d: ENTRYPOINT: %w", in.line, err))
+				cleanup()
+				return "", fmt.Errorf("line %d: ENTRYPOINT: %w", in.line, err)
 			}
 			cfg.Config.Entrypoint = argv
 		case "USER":
@@ -265,51 +313,74 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 			// Accepted and recorded nowhere the runtime reads: a box starts from
 			// CMD/ENTRYPOINT and its ports come from "run -p". Refusing them would
 			// break Dockerfiles that are otherwise fine.
-		case "FROM":
-			if seenBase {
-				// Multi-stage is not built; the second FROM would silently throw
-				// away the first stage, which is exactly the quiet wrong answer.
-				return fail(fmt.Errorf("line %d: a second FROM (multi-stage build) is not supported yet", in.line))
-			}
-			seenBase = true
 		}
 	}
+	if cur == nil {
+		cleanup()
+		return "", fmt.Errorf("the Dockerfile has no FROM")
+	}
 
-	b, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fail(err)
-	}
-	cfg.RootFS.DiffIDs = []string{"sha256:" + id}
-	b, err = json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fail(err)
-	}
-	if err := os.WriteFile(filepath.Join(staging, "image.json"), append(b, '\n'), 0o644); err != nil {
-		return fail(err)
-	}
+	// The last stage is the image; everything before it was there to be copied
+	// from and is thrown away now.
+	id := randomID()
+	dest := ""
 	name := opts.Tag
 	key := id
 	if name != "" {
 		r, err := parseRef(name)
 		if err != nil {
-			return fail(err)
+			cleanup()
+			return "", err
 		}
 		key = r.key()
 	}
-	dest := imageDir(key)
+	dest = imageDir(key)
 	if _, err := os.Stat(dest); err == nil {
-		// Replacing an image under a running box would pull its root away.
-		return fail(fmt.Errorf("an image named %s exists already; remove it first or build under another tag", name))
+		cleanup()
+		return "", fmt.Errorf("an image named %s exists already; remove it with narwal rmi or build under another tag", name)
+	}
+	cur.cfg.RootFS.DiffIDs = []string{"sha256:" + id}
+	b, err := json.MarshalIndent(cur.cfg, "", "  ")
+	if err != nil {
+		cleanup()
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(cur.dir, "image.json"), append(b, '\n'), 0o644); err != nil {
+		cleanup()
+		return "", err
 	}
 	os.MkdirAll(imagesDir(), 0o755)
-	if err := os.Rename(staging, dest); err != nil {
-		return fail(err)
+	for _, st := range order {
+		if st == cur {
+			continue
+		}
+		os.RemoveAll(st.dir)
+	}
+	if err := os.Rename(cur.dir, dest); err != nil {
+		os.RemoveAll(cur.dir)
+		return "", err
 	}
 	if name != "" {
 		os.WriteFile(filepath.Join(dest, "ref"), []byte(name+"\n"), 0o644)
 	}
 	os.WriteFile(filepath.Join(dest, "manifest-digest"), []byte(id+"\n"), 0o644)
 	return id, nil
+}
+
+// splitFrom reads "FROM IMAGE [AS NAME]" (case-insensitive "as").
+func splitFrom(args string) (base, name string) {
+	fields := strings.Fields(args)
+	if len(fields) == 0 {
+		return "", ""
+	}
+	base = fields[0]
+	for i := 1; i+1 < len(fields); i++ {
+		if strings.EqualFold(fields[i], "AS") {
+			name = fields[i+1]
+			break
+		}
+	}
+	return base, name
 }
 
 // imageForBuild finds the base image in the store and pulls it when it is not
@@ -444,40 +515,55 @@ func applyUpper(upper, rootfs string) error {
 	return nil
 }
 
-// doCopy copies from the build context into the rootfs. Globs and several
-// sources follow docker: the destination must be a directory then.
-func doCopy(args, ctxDir, rootfs string) error {
+// doCopy copies into a stage's rootfs: from the build context, or with
+// --from=NAME from an earlier stage or from an image in the store. Globs and
+// several sources follow docker: the destination must be a directory then.
+func doCopy(args, ctxDir, rootfs string, stages map[string]*stage) error {
 	fields := strings.Fields(args)
-	if len(fields) < 2 {
-		return fmt.Errorf("needs at least one source and one destination")
-	}
-	// --chown=user:group is accepted and applied as a numeric owner when it is
-	// one; a name would need the image's /etc/passwd and is refused instead.
 	var uid, gid = -1, -1
+	from := ""
 	for len(fields) > 0 && strings.HasPrefix(fields[0], "--") {
 		flag := fields[0]
 		fields = fields[1:]
 		if v, ok := strings.CutPrefix(flag, "--chown="); ok {
-			u, g, ok := strings.Cut(v, ":")
+			u, gs, ok := strings.Cut(v, ":")
 			if !ok {
 				return fmt.Errorf("--chown needs user:group")
 			}
-			if n, err := strconv.Atoi(u); err == nil {
-				uid = n
-			} else {
+			n, err := strconv.Atoi(u)
+			if err != nil {
 				return fmt.Errorf("--chown %q: only numeric ids are supported", v)
 			}
-			if n, err := strconv.Atoi(g); err == nil {
-				gid = n
-			} else {
+			m, err := strconv.Atoi(gs)
+			if err != nil {
 				return fmt.Errorf("--chown %q: only numeric ids are supported", v)
 			}
+			uid, gid = n, m
+		}
+		if v, ok := strings.CutPrefix(flag, "--from="); ok {
+			from = v
 		}
 	}
 	if len(fields) < 2 {
 		return fmt.Errorf("needs a source and a destination")
 	}
 	srcs, dest := fields[:len(fields)-1], fields[len(fields)-1]
+
+	// Where the sources come from: the context, an earlier stage, or an image.
+	srcRoot := ctxDir
+	srcLabel := "the build context"
+	if from != "" {
+		if st, ok := stages[from]; ok {
+			srcRoot, srcLabel = st.rootfs, "stage "+from
+		} else {
+			baseDir, err := imageForBuild(from, os.Stderr)
+			if err != nil {
+				return fmt.Errorf("no stage named %q in this Dockerfile, and no image of that name: %w", from, err)
+			}
+			srcRoot, srcLabel = filepath.Join(baseDir, "rootfs"), "image "+from
+		}
+	}
+
 	destPath := filepath.Join(rootfs, dest)
 	destIsDir := strings.HasSuffix(dest, "/")
 	if info, err := os.Stat(destPath); err == nil && info.IsDir() {
@@ -487,26 +573,42 @@ func doCopy(args, ctxDir, rootfs string) error {
 		return fmt.Errorf("several sources need a directory as destination")
 	}
 	for _, src := range srcs {
-		matches, err := filepath.Glob(filepath.Join(ctxDir, src))
+		// A source that ends in "/" means "the contents of this directory", the
+		// same reading docker has: COPY /out/ /app/ puts the files in /app, not a
+		// directory /app/out (measured 04.12.2026).
+		contentsOnly := strings.HasSuffix(src, "/")
+		matches, err := filepath.Glob(filepath.Join(srcRoot, strings.TrimSuffix(src, "/")))
 		if err != nil {
 			return err
 		}
 		if len(matches) == 0 {
-			return fmt.Errorf("%s: no such file in the build context", src)
+			return fmt.Errorf("%s: no such file in %s", src, srcLabel)
 		}
 		for _, m := range matches {
-			rel, err := filepath.Rel(ctxDir, m)
+			rel, err := filepath.Rel(srcRoot, m)
 			if err != nil {
 				return err
 			}
 			if strings.HasPrefix(rel, "..") {
-				return fmt.Errorf("%s is outside the build context", src)
+				return fmt.Errorf("%s is outside %s", src, srcLabel)
 			}
 			target := destPath
 			if destIsDir {
 				target = filepath.Join(destPath, filepath.Base(m))
 			}
 			if info, err := os.Stat(m); err == nil && info.IsDir() {
+				if contentsOnly {
+					entries, err := os.ReadDir(m)
+					if err != nil {
+						return err
+					}
+					for _, e := range entries {
+						if err := copyTreeKeepLinks(filepath.Join(m, e.Name()), filepath.Join(destPath, e.Name())); err != nil {
+							return err
+						}
+					}
+					continue
+				}
 				if err := copyTreeKeepLinks(m, target); err != nil {
 					return err
 				}
