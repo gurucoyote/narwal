@@ -3,7 +3,9 @@
 package narwal
 
 import (
+	"archive/tar"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -24,6 +26,7 @@ type buildOptions struct {
 	Context   string            // the build context, default "."
 	Net       string            // network for RUN steps
 	BuildArgs map[string]string // --build-arg
+	NoCache   bool              // --no-cache: run every step, store nothing
 }
 
 // runBuild parses "narwal build" and builds the image.
@@ -53,6 +56,8 @@ func runBuild(args []string, stdin, stdout, stderr *os.File) int {
 			}
 			opts.Net = args[i+1]
 			i++
+		case args[i] == "--no-cache":
+			opts.NoCache = true
 		case args[i] == "--build-arg":
 			if i+1 >= len(args) {
 				fmt.Fprintln(stderr, "narwal build: --build-arg needs NAME=VALUE")
@@ -129,6 +134,7 @@ type stage struct {
 	rootfs string // the directory being built
 	cfg    imageConfig
 	dir    string // the staging directory; rootfs lives inside it
+	chain  string // hash of everything that produced this stage so far
 }
 
 // buildImage walks the instructions stage by stage and produces the store entry.
@@ -183,6 +189,11 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 		}
 	}
 
+	cacheOn := !opts.NoCache && cacheWritable()
+	if !opts.NoCache && !cacheOn {
+		fmt.Fprintf(stderr, "narwal build: the build cache is not writable, every step runs\n")
+	}
+
 	step, total := 0, len(ins)
 	stageIdx := -1
 	var cur *stage
@@ -216,6 +227,7 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 					return "", fmt.Errorf("line %d: FROM %s: %w", in.line, base, err)
 				}
 				st.cfg = prev.cfg
+				st.chain = prev.chain
 			} else {
 				baseDir, err := imageForBuild(base, stderr)
 				if err != nil {
@@ -230,6 +242,7 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 					st.cfg.Architecture, st.cfg.OS = c.Architecture, c.OS
 					st.cfg.Config = c.Config
 				}
+				st.chain = baseChain(filepath.Join(baseDir, "rootfs"))
 			}
 			stageIdx++
 			fmt.Fprintf(stdout, "Step %d/%d: FROM %s\n", step, total, args)
@@ -284,21 +297,52 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 				return "", err
 			}
 		case "COPY":
-			if err := doCopy(args, ctxDir, cur.rootfs, stages, ig); err != nil {
+			written, err := doCopy(args, ctxDir, cur.rootfs, stages, ig)
+			if err != nil {
 				cleanup()
 				return "", fmt.Errorf("line %d: COPY: %w", in.line, err)
 			}
+			// What landed is part of the key, so a changed source file invalidates
+			// every RUN behind it. The step itself is not cached yet: a COPY is
+			// cheap next to the RUN it protects.
+			cur.chain = nextChain(cur.chain, stepKey(cur.chain, "COPY "+args+" "+hashPaths(cur.rootfs, written)))
 		case "RUN":
+			key := stepKey(cur.chain, "RUN "+args)
+
+			if cacheOn {
+				if layer, ok := cacheLookup(key); ok {
+					if err := extractLayer(layer, cur.rootfs); err == nil {
+						fmt.Fprintf(stdout, "CACHED step %d/%d: RUN %s\n", step, total, args)
+						cur.chain = nextChain(cur.chain, key)
+						continue
+					} else {
+						fmt.Fprintf(stderr, "narwal build: cache entry for step %d is not usable (%v), rebuilding it\n", step, err)
+					}
+				}
+			}
 			fmt.Fprintf(stdout, "Step %d/%d: RUN %s\n", step, total, args)
 			env := append([]string{}, cfg.Config.Env...)
 			cwd := cfg.Config.WorkingDir
 			if cwd == "" {
 				cwd = "/"
 			}
-			if err := runInRootfs(cur.rootfs, args, env, cwd, cfg.Config.User, opts.Net, stdin, stdout, stderr); err != nil {
+			upper, done, err := runInRootfs(cur.rootfs, args, env, cwd, cfg.Config.User, opts.Net, stdin, stdout, stderr)
+			if err != nil {
+				done()
 				cleanup()
 				return "", fmt.Errorf("line %d: RUN %s: %w", in.line, args, err)
 			}
+			if cacheOn {
+				layer := filepath.Join(cur.dir, "step.tar")
+				if err := writeUpperTar(upper, layer); err != nil {
+					fmt.Fprintf(stderr, "narwal build: step %d is not cached (%v)\n", step, err)
+				} else if err := cacheStore(key, "run", args, layer); err != nil {
+					fmt.Fprintf(stderr, "narwal build: step %d is not cached (%v)\n", step, err)
+				}
+				os.Remove(layer)
+			}
+			done()
+			cur.chain = nextChain(cur.chain, key)
 		case "CMD":
 			argv, err := parseCmdArg(args)
 			if err != nil {
@@ -320,6 +364,13 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 			// CMD/ENTRYPOINT and its ports come from "run -p". Refusing them would
 			// break Dockerfiles that are otherwise fine.
 		}
+		// Every instruction that did not advance the chain itself still moves it:
+		// a changed ENV or WORKDIR has to invalidate the RUN behind it, even
+		// though the instruction itself is too cheap to cache.
+		if in.name != "RUN" && in.name != "COPY" {
+			cur.chain = nextChain(cur.chain, stepKey(cur.chain, in.name+" "+args))
+		}
+
 	}
 	if cur == nil {
 		cleanup()
@@ -411,17 +462,19 @@ func imageForBuild(name string, stderr *os.File) (string, error) {
 // runInRootfs runs one RUN step: the box gets the build's rootfs, the image's
 // environment and working directory, and its writes are merged back into the
 // rootfs afterwards. path is the only thing that leaves the overlay behind.
-func runInRootfs(rootfs, command string, env []string, cwd, user, netMode string, stdin, stdout, stderr *os.File) error {
+func runInRootfs(rootfs, command string, env []string, cwd, user, netMode string, stdin, stdout, stderr *os.File) (upper string, done func(), err error) {
 	dir, err := os.MkdirTemp(filepath.Join(storeRoot(), "build"), "run-")
 	if err != nil {
 		if err := os.MkdirAll(filepath.Join(storeRoot(), "build"), 0o755); err != nil {
-			return err
+			return "", func() {}, err
 		}
 		if dir, err = os.MkdirTemp(filepath.Join(storeRoot(), "build"), "run-"); err != nil {
-			return err
+			return "", func() {}, err
 		}
 	}
-	defer os.RemoveAll(dir)
+	// The caller decides when the box directory goes away: the upper layer is
+	// what a RUN produced, and the build cache reads it before that happens.
+	done = func() { os.RemoveAll(dir) }
 	spec := runSpec{
 		Rootfs:   rootfs,
 		BoxDir:   dir,
@@ -433,22 +486,126 @@ func runInRootfs(rootfs, command string, env []string, cwd, user, netMode string
 	}
 	b, err := json.Marshal(spec)
 	if err != nil {
-		return err
+		return "", done, err
 	}
 	if err := os.WriteFile(filepath.Join(dir, "spec.json"), b, 0o644); err != nil {
-		return err
+		return "", done, err
 	}
 	// autoRM stays off on purpose: the overlay's upper directory is what the RUN
 	// step produced, and removing the box directory would throw it away before it
 	// is merged (measured: /app/stamp.txt was missing from the built image).
 	code := launch(dir, "", "", netMode, spec.Argv, false, false, "", true, stdin, stdout, stderr)
-	if err := applyUpper(filepath.Join(dir, "upper"), rootfs); err != nil {
-		return fmt.Errorf("collect what RUN wrote: %w", err)
+	upper = filepath.Join(dir, "upper")
+	if err := applyUpper(upper, rootfs); err != nil {
+		return upper, done, fmt.Errorf("collect what RUN wrote: %w", err)
 	}
 	if code != 0 {
-		return fmt.Errorf("exit code %d", code)
+		return upper, done, fmt.Errorf("exit code %d", code)
 	}
-	return nil
+	return upper, done, nil
+}
+
+// writeUpperTar stores what one RUN changed. Whiteout files are kept as they are,
+// because extractLayer reads them back exactly the way applyUpper does.
+func writeUpperTar(upper, outPath string) error {
+	if _, err := os.Stat(upper); err != nil {
+		return nil
+	}
+	f, err := os.Create(outPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	tw := tar.NewWriter(f)
+	defer tw.Close()
+	return filepath.WalkDir(upper, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == upper {
+			return nil
+		}
+		rel, err := filepath.Rel(upper, p)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		link := ""
+		if info.Mode()&os.ModeSymlink != 0 {
+			if link, err = os.Readlink(p); err != nil {
+				return err
+			}
+		}
+		if info.Mode()&os.ModeCharDevice != 0 {
+			// The cache is read back by extractLayer, which knows whiteouts only in
+			// the ".wh." spelling. Writing the device name as-is would leave a
+			// device node where a deleted file belongs.
+			hdr := &tar.Header{
+				Typeflag: tar.TypeReg,
+				Name:     filepath.ToSlash(path.Join(path.Dir(rel), ".wh."+d.Name())),
+				Mode:     0o644,
+				Size:     0,
+				ModTime:  info.ModTime(),
+			}
+			return tw.WriteHeader(hdr)
+		}
+		hdr, err := tar.FileInfoHeader(info, link)
+		if err != nil {
+			return err
+		}
+		hdr.Name = filepath.ToSlash(rel)
+		if d.IsDir() {
+			hdr.Name += "/"
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		in, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		_, err = io.Copy(tw, in)
+		return err
+	})
+}
+
+// hashPaths fingerprints files that a COPY wrote, so that a changed source file
+// invalidates the steps behind it.
+func hashPaths(rootfs string, rel []string) string {
+	sorted := append([]string{}, rel...)
+	sort.Strings(sorted)
+	h := sha256.New()
+	for _, p := range sorted {
+		full := filepath.Join(rootfs, p)
+		filepath.WalkDir(full, func(sub string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil {
+				return nil
+			}
+			relPath, err := filepath.Rel(rootfs, sub)
+			if err != nil {
+				return nil
+			}
+			fmt.Fprintf(h, "%s\x00%s\x00", relPath, info.Mode().String())
+			if info.Mode().IsRegular() {
+				if sum, size, err := hashFile(sub); err == nil {
+					fmt.Fprintf(h, "%s\x00%d\x00", sum, size)
+				}
+			}
+			return nil
+		})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // applyUpper merges an overlay upper directory into a plain tree the way a
@@ -492,6 +649,14 @@ func applyUpper(upper, rootfs string) error {
 		if err != nil {
 			return err
 		}
+		// overlayfs may record a deletion either as ".wh.<name>" or as a
+		// character device 0:0 under the original name (measured 05.12.2026:
+		// "open .../upper/etc/alpine-release: no such device"). Both mean the
+		// file is gone.
+		if info.Mode()&os.ModeCharDevice != 0 {
+			os.RemoveAll(target)
+			return nil
+		}
 		switch {
 		case d.IsDir():
 			dirs = append(dirs, target)
@@ -524,7 +689,13 @@ func applyUpper(upper, rootfs string) error {
 // doCopy copies into a stage's rootfs: from the build context, or with
 // --from=NAME from an earlier stage or from an image in the store. Globs and
 // several sources follow docker: the destination must be a directory then.
-func doCopy(args, ctxDir, rootfs string, stages map[string]*stage, ig *ignoreList) error {
+func doCopy(args, ctxDir, rootfs string, stages map[string]*stage, ig *ignoreList) ([]string, error) {
+	var written []string
+	err := doCopyInto(args, ctxDir, rootfs, stages, ig, &written)
+	return written, err
+}
+
+func doCopyInto(args, ctxDir, rootfs string, stages map[string]*stage, ig *ignoreList, written *[]string) error {
 	fields := strings.Fields(args)
 	var uid, gid = -1, -1
 	from := ""
@@ -638,14 +809,23 @@ func doCopy(args, ctxDir, rootfs string, stages map[string]*stage, ig *ignoreLis
 						if err := copyTreeFiltered(filepath.Join(m, e.Name()), filepath.Join(destPath, e.Name()), path.Join(base, e.Name()), ig); err != nil {
 							return err
 						}
+						if rel, err := filepath.Rel(rootfs, filepath.Join(destPath, e.Name())); err == nil {
+							*written = append(*written, rel)
+						}
 					}
 					continue
 				}
 				if err := copyTreeFiltered(m, target, base, ig); err != nil {
 					return err
 				}
+				if rel, err := filepath.Rel(rootfs, target); err == nil {
+					*written = append(*written, rel)
+				}
 			} else if err := copyFileMode(m, target, 0o644); err != nil {
 				return err
+			}
+			if rel, err := filepath.Rel(rootfs, target); err == nil {
+				*written = append(*written, rel)
 			}
 			if uid >= 0 || gid >= 0 {
 				chownTree(target, uid, gid)

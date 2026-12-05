@@ -36,8 +36,9 @@ Commands:
   run [flags] IMAGE [ARGS...]
                        start a box from an image
   build [-t NAME] [-f DOCKERFILE] [--net MODE] [--build-arg K=V] [CONTEXT]
-                       build an image from a Dockerfile (FROM, ARG, ENV, RUN,
-                       COPY, WORKDIR, CMD, ENTRYPOINT, EXPOSE, USER, LABEL)
+                       build an image from a Dockerfile; RUN steps are cached
+                       unless --no-cache is given (--no-cache runs every step
+                       and stores nothing)
   ps [--all]           list running boxes (--all: stopped ones too)
   cp SRC DST           copy between the host and a box or an image
   exec [-i] [-e K=V] NAME CMD [ARGS...]
@@ -53,6 +54,8 @@ Commands:
                        one masquerade rule, so boxes can reach outside)
   net-down [--net NAME]
                        remove the bridge
+  cache ls | prune [MiB]
+                       show or prune the build cache
   rmi IMAGE            remove an image from the store
   logs NAME            print a box's output
   stop NAME            stop a box
@@ -135,6 +138,8 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 		return runLoad(rest, stdin, stdout, stderr)
 	case "cp":
 		return runCP(rest, stdin, stdout, stderr)
+	case "cache":
+		return runCache(args[1:], stdout, stderr)
 	case "rmi":
 		return runRmi(args[1:], stdout, stderr)
 	case "build":
