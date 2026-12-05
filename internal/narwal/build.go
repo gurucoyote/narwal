@@ -4,6 +4,7 @@ package narwal
 
 import (
 	"archive/tar"
+	"compress/gzip"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -27,6 +29,7 @@ type buildOptions struct {
 	Net       string            // network for RUN steps
 	BuildArgs map[string]string // --build-arg
 	NoCache   bool              // --no-cache: run every step, store nothing
+	Target    string            // --target: stop after this stage
 }
 
 // runBuild parses "narwal build" and builds the image.
@@ -56,6 +59,13 @@ func runBuild(args []string, stdin, stdout, stderr *os.File) int {
 			}
 			opts.Net = args[i+1]
 			i++
+		case args[i] == "--target":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "narwal build: --target needs a stage name")
+				return 2
+			}
+			opts.Target = args[i+1]
+			i++
 		case args[i] == "--no-cache":
 			opts.NoCache = true
 		case args[i] == "--build-arg":
@@ -65,8 +75,9 @@ func runBuild(args []string, stdin, stdout, stderr *os.File) int {
 			}
 			k, v, ok := strings.Cut(args[i+1], "=")
 			if !ok {
-				fmt.Fprintf(stderr, "narwal build: --build-arg %q is not NAME=VALUE\n", args[i+1])
-				return 2
+				// "docker build --build-arg NAME" takes the value from the
+				// environment; an agent will expect the same.
+				k, v = args[i+1], os.Getenv(args[i+1])
 			}
 			opts.BuildArgs[k] = v
 			i++
@@ -156,6 +167,13 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 	}
 	if firstFrom < 0 {
 		return "", fmt.Errorf("the Dockerfile has no FROM")
+	}
+	if opts.Target != "" {
+		end, err := stageEnd(ins, opts.Target)
+		if err != nil {
+			return "", err
+		}
+		ins = ins[:end]
 	}
 	for _, in := range ins[:firstFrom] {
 		if in.name != "ARG" {
@@ -277,7 +295,12 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 				vars[name] = ""
 			}
 		case "ENV":
-			for k, v := range parseEnvPairs(args) {
+			pairs, err := parseEnvPairs(args)
+			if err != nil {
+				cleanup()
+				return "", fmt.Errorf("line %d: ENV: %w", in.line, err)
+			}
+			for k, v := range pairs {
 				if idx, ok := envIndex[k]; ok {
 					cfg.Config.Env[idx] = k + "=" + v
 				} else {
@@ -306,6 +329,13 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 			// every RUN behind it. The step itself is not cached yet: a COPY is
 			// cheap next to the RUN it protects.
 			cur.chain = nextChain(cur.chain, stepKey(cur.chain, "COPY "+args+" "+hashPaths(cur.rootfs, written)))
+		case "ADD":
+			written, err := doAdd(args, ctxDir, cur.rootfs, stages, ig, stdout)
+			if err != nil {
+				cleanup()
+				return "", fmt.Errorf("line %d: ADD: %w", in.line, err)
+			}
+			cur.chain = nextChain(cur.chain, stepKey(cur.chain, "ADD "+args+" "+hashPaths(cur.rootfs, written)))
 		case "RUN":
 			key := stepKey(cur.chain, "RUN "+args)
 
@@ -326,7 +356,12 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 			if cwd == "" {
 				cwd = "/"
 			}
-			upper, done, err := runInRootfs(cur.rootfs, args, env, cwd, cfg.Config.User, opts.Net, stdin, stdout, stderr)
+			argv, err := parseCmdArg(args)
+			if err != nil {
+				cleanup()
+				return "", fmt.Errorf("line %d: RUN: %w", in.line, err)
+			}
+			upper, done, err := runInRootfs(cur.rootfs, argv, env, cwd, cfg.Config.User, opts.Net, stdin, stdout, stderr)
 			if err != nil {
 				done()
 				cleanup()
@@ -367,7 +402,7 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 		// Every instruction that did not advance the chain itself still moves it:
 		// a changed ENV or WORKDIR has to invalidate the RUN behind it, even
 		// though the instruction itself is too cheap to cache.
-		if in.name != "RUN" && in.name != "COPY" {
+		if in.name != "RUN" && in.name != "COPY" && in.name != "ADD" {
 			cur.chain = nextChain(cur.chain, stepKey(cur.chain, in.name+" "+args))
 		}
 
@@ -462,7 +497,7 @@ func imageForBuild(name string, stderr *os.File) (string, error) {
 // runInRootfs runs one RUN step: the box gets the build's rootfs, the image's
 // environment and working directory, and its writes are merged back into the
 // rootfs afterwards. path is the only thing that leaves the overlay behind.
-func runInRootfs(rootfs, command string, env []string, cwd, user, netMode string, stdin, stdout, stderr *os.File) (upper string, done func(), err error) {
+func runInRootfs(rootfs string, argv []string, env []string, cwd, user, netMode string, stdin, stdout, stderr *os.File) (upper string, done func(), err error) {
 	dir, err := os.MkdirTemp(filepath.Join(storeRoot(), "build"), "run-")
 	if err != nil {
 		if err := os.MkdirAll(filepath.Join(storeRoot(), "build"), 0o755); err != nil {
@@ -478,7 +513,7 @@ func runInRootfs(rootfs, command string, env []string, cwd, user, netMode string
 	spec := runSpec{
 		Rootfs:   rootfs,
 		BoxDir:   dir,
-		Argv:     []string{"/bin/sh", "-c", command},
+		Argv:     argv,
 		Env:      env,
 		Cwd:      cwd,
 		Hostname: "narwal-build",
@@ -848,16 +883,29 @@ func chownTree(path string, uid, gid int) {
 // parseEnvPairs reads "A=1 B=2" as docker does: every word is one assignment,
 // and a word without "=" continues the previous value (that form is rare and
 // refused here rather than guessed).
-func parseEnvPairs(args string) map[string]string {
+func parseEnvPairs(args string) (map[string]string, error) {
 	out := map[string]string{}
-	for _, f := range strings.Fields(args) {
+	fields := strings.Fields(args)
+	if len(fields) == 0 {
+		return out, fmt.Errorf("needs NAME=VALUE")
+	}
+	// The old form "ENV NAME value with spaces" sets one variable to the rest of
+	// the line. docker still accepts it, and an agent writes it.
+	if !strings.Contains(fields[0], "=") {
+		if len(fields) < 2 {
+			return out, fmt.Errorf("%s has no value", fields[0])
+		}
+		out[fields[0]] = strings.TrimSpace(strings.TrimPrefix(args, fields[0]))
+		return out, nil
+	}
+	for _, f := range fields {
 		k, v, ok := strings.Cut(f, "=")
 		if !ok {
-			continue
+			return nil, fmt.Errorf("%s is not NAME=VALUE", f)
 		}
 		out[k] = strings.Trim(v, `"'`)
 	}
-	return out
+	return out, nil
 }
 
 // parseCmdArg reads both forms docker allows: the JSON array and the shell
@@ -919,6 +967,191 @@ func copyTreeKeepLinks(src, dst string) error {
 // copyTreeFiltered copies a tree and skips what .dockerignore excludes. An
 // excluded directory is pruned, so a rule covers its whole content without
 // visiting every file.
+// stageEnd returns the index just past the stage called name, so --target can
+// build that stage and leave the rest of the Dockerfile out.
+func stageEnd(ins []instruction, name string) (int, error) {
+	for i, in := range ins {
+		if in.name != "FROM" {
+			continue
+		}
+		_, stageName := splitFrom(in.args)
+		if !strings.EqualFold(stageName, name) {
+			continue
+		}
+		for j := i + 1; j < len(ins); j++ {
+			if ins[j].name == "FROM" {
+				return j, nil
+			}
+		}
+		return len(ins), nil
+	}
+	return 0, fmt.Errorf("--target %q: no stage of that name in the Dockerfile", name)
+}
+
+// doAdd is COPY plus two docker habits: a URL is fetched, and a local archive is
+// unpacked into the destination.
+func doAdd(args, ctxDir, rootfs string, stages map[string]*stage, ig *ignoreList, stdout *os.File) ([]string, error) {
+	fields := strings.Fields(args)
+	uid, gid := -1, -1
+	for len(fields) > 0 && strings.HasPrefix(fields[0], "--") {
+		flag := fields[0]
+		fields = fields[1:]
+		if v, ok := strings.CutPrefix(flag, "--chown="); ok {
+			u, g, ok := strings.Cut(v, ":")
+			if !ok {
+				return nil, fmt.Errorf("--chown needs user:group")
+			}
+			n, err := strconv.Atoi(u)
+			if err != nil {
+				return nil, fmt.Errorf("--chown %q: only numeric ids are supported", v)
+			}
+			m, err := strconv.Atoi(g)
+			if err != nil {
+				return nil, fmt.Errorf("--chown %q: only numeric ids are supported", v)
+			}
+			uid, gid = n, m
+		}
+	}
+	if len(fields) < 2 {
+		return nil, fmt.Errorf("needs a source and a destination")
+	}
+	srcs, dest := fields[:len(fields)-1], fields[len(fields)-1]
+	destPath := filepath.Join(rootfs, dest)
+	// A destination that ends in "/" or already exists as a directory takes the
+	// file inside it; otherwise the destination is the file itself. The first
+	// version always made a directory, so "ADD url /netz/seite.txt" produced
+	// /netz/seite.txt/seite.txt (measured 05.12.2026).
+	destIsDir := strings.HasSuffix(dest, "/")
+	if info, err := os.Stat(destPath); err == nil && info.IsDir() {
+		destIsDir = true
+	}
+	var written []string
+	for _, src := range srcs {
+		var local []string
+		if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
+			tmp, err := fetchURL(src, stdout)
+			if err != nil {
+				return nil, err
+			}
+			local = []string{tmp}
+		} else {
+			matches, err := filepath.Glob(filepath.Join(ctxDir, src))
+			if err != nil {
+				return nil, err
+			}
+			if len(matches) == 0 {
+				return nil, fmt.Errorf("%s: no such file in the build context", src)
+			}
+			local = matches
+		}
+		for _, m := range local {
+			if isArchive(m) {
+				if err := os.MkdirAll(destPath, 0o755); err != nil {
+					return nil, err
+				}
+				if err := extractArchive(m, destPath); err != nil {
+					return nil, fmt.Errorf("%s: %w", filepath.Base(m), err)
+				}
+				if rel, err := filepath.Rel(rootfs, destPath); err == nil {
+					written = append(written, rel)
+				}
+				if uid >= 0 || gid >= 0 {
+					chownTree(destPath, uid, gid)
+				}
+				continue
+			}
+			target := destPath
+			if destIsDir {
+				target = filepath.Join(destPath, filepath.Base(m))
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return nil, err
+			}
+			if err := copyFileMode(m, target, 0o644); err != nil {
+				return nil, err
+			}
+			if rel, err := filepath.Rel(rootfs, target); err == nil {
+				written = append(written, rel)
+			}
+			if uid >= 0 || gid >= 0 {
+				chownTree(target, uid, gid)
+			}
+		}
+	}
+	return written, nil
+}
+
+// fetchURL downloads into a temporary file, because ADD's source has to become a
+// real path before it can be copied or unpacked.
+func fetchURL(url string, stdout *os.File) (string, error) {
+	fmt.Fprintf(stdout, "ADD %s\n", url)
+	resp, err := http.Get(url)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return "", fmt.Errorf("%s: %s", url, resp.Status)
+	}
+	f, err := os.CreateTemp(filepath.Join(storeRoot(), "build"), "add-")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := io.Copy(f, resp.Body); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// isArchive looks at the first bytes, not at the extension: a tarball named .bin
+// is still a tarball, and ADD in docker unpacks by content.
+func isArchive(p string) bool {
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(f, head)
+	head = head[:n]
+	if len(head) >= 2 && head[0] == 0x1f && head[1] == 0x8b {
+		return true // gzip
+	}
+	if len(head) >= 262 && string(head[257:262]) == "ustar" {
+		return true
+	}
+	if len(head) >= 4 && string(head[:4]) == "\xfd7zXZ" {
+		return true
+	}
+	return false
+}
+
+func extractArchive(src, destDir string) error {
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var r io.Reader = f
+	head := make([]byte, 2)
+	if n, _ := io.ReadFull(f, head); n == 2 && head[0] == 0x1f && head[1] == 0x8b {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		zr, err := gzip.NewReader(f)
+		if err != nil {
+			return err
+		}
+		defer zr.Close()
+		r = zr
+	} else if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	return untarAll(r, destDir)
+}
+
 // isDirOf reports whether a matched path is a directory, so that directory-only
 // rules ("build/") are applied with the right knowledge.
 func isDirOf(p string) bool {

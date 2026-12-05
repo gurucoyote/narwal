@@ -19,7 +19,7 @@ type instruction struct {
 // refused with its line number: an ignored instruction would give an image that
 // does not do what its Dockerfile says.
 var knownInstructions = map[string]bool{
-	"FROM": true, "ARG": true, "ENV": true, "RUN": true, "COPY": true,
+	"FROM": true, "ARG": true, "ENV": true, "RUN": true, "COPY": true, "ADD": true,
 	"WORKDIR": true, "CMD": true, "ENTRYPOINT": true, "EXPOSE": true,
 	"USER": true, "LABEL": true, "MAINTAINER": true,
 }
