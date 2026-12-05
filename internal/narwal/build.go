@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -166,6 +167,11 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 		}
 	}
 
+	// What COPY may see is decided once: the context's .dockerignore.
+	ig, err := loadDockerignore(ctxDir)
+	if err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(filepath.Join(storeRoot(), "build"), 0o755); err != nil {
 		return "", err
 	}
@@ -278,7 +284,7 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 				return "", err
 			}
 		case "COPY":
-			if err := doCopy(args, ctxDir, cur.rootfs, stages); err != nil {
+			if err := doCopy(args, ctxDir, cur.rootfs, stages, ig); err != nil {
 				cleanup()
 				return "", fmt.Errorf("line %d: COPY: %w", in.line, err)
 			}
@@ -518,7 +524,7 @@ func applyUpper(upper, rootfs string) error {
 // doCopy copies into a stage's rootfs: from the build context, or with
 // --from=NAME from an earlier stage or from an image in the store. Globs and
 // several sources follow docker: the destination must be a directory then.
-func doCopy(args, ctxDir, rootfs string, stages map[string]*stage) error {
+func doCopy(args, ctxDir, rootfs string, stages map[string]*stage, ig *ignoreList) error {
 	fields := strings.Fields(args)
 	var uid, gid = -1, -1
 	from := ""
@@ -584,6 +590,23 @@ func doCopy(args, ctxDir, rootfs string, stages map[string]*stage) error {
 		if len(matches) == 0 {
 			return fmt.Errorf("%s: no such file in %s", src, srcLabel)
 		}
+		kept := matches[:0]
+		var dropped []string
+		for _, m := range matches {
+			rel, err := filepath.Rel(srcRoot, m)
+			if err != nil {
+				return err
+			}
+			if from == "" && ig.ignored(rel, isDirOf(m)) {
+				dropped = append(dropped, rel)
+				continue
+			}
+			kept = append(kept, m)
+		}
+		matches = kept
+		if len(matches) == 0 {
+			return fmt.Errorf("%s: excluded by .dockerignore", strings.Join(dropped, ", "))
+		}
 		for _, m := range matches {
 			rel, err := filepath.Rel(srcRoot, m)
 			if err != nil {
@@ -597,19 +620,28 @@ func doCopy(args, ctxDir, rootfs string, stages map[string]*stage) error {
 				target = filepath.Join(destPath, filepath.Base(m))
 			}
 			if info, err := os.Stat(m); err == nil && info.IsDir() {
+				base := ""
+				if from == "" {
+					if rel, err := filepath.Rel(srcRoot, m); err == nil {
+						base = rel
+					}
+				}
 				if contentsOnly {
 					entries, err := os.ReadDir(m)
 					if err != nil {
 						return err
 					}
 					for _, e := range entries {
-						if err := copyTreeKeepLinks(filepath.Join(m, e.Name()), filepath.Join(destPath, e.Name())); err != nil {
+						if base == "" && ig.ignored(e.Name(), e.IsDir()) {
+							continue
+						}
+						if err := copyTreeFiltered(filepath.Join(m, e.Name()), filepath.Join(destPath, e.Name()), path.Join(base, e.Name()), ig); err != nil {
 							return err
 						}
 					}
 					continue
 				}
-				if err := copyTreeKeepLinks(m, target); err != nil {
+				if err := copyTreeFiltered(m, target, base, ig); err != nil {
 					return err
 				}
 			} else if err := copyFileMode(m, target, 0o644); err != nil {
@@ -699,6 +731,67 @@ func copyTreeKeepLinks(src, dst string) error {
 		default:
 			// Device nodes and sockets in an image are not copied: mknod needs a
 			// capability the base image's /dev does not need to keep.
+			return nil
+		}
+	})
+}
+
+// copyTreeFiltered copies a tree and skips what .dockerignore excludes. An
+// excluded directory is pruned, so a rule covers its whole content without
+// visiting every file.
+// isDirOf reports whether a matched path is a directory, so that directory-only
+// rules ("build/") are applied with the right knowledge.
+func isDirOf(p string) bool {
+	info, err := os.Lstat(p)
+	return err == nil && info.IsDir()
+}
+
+func copyTreeFiltered(src, dst, base string, ig *ignoreList) error {
+	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		ctxRel := rel
+		if base != "" {
+			ctxRel = path.Join(base, rel)
+		}
+		// The entry itself is checked even when it is the root of this copy: a
+		// negated rule has to be able to drop a single file (measured: logs/a.log
+		// survived COPY logs/ until this check ran for rel ".").
+		if ig.ignored(ctxRel, d.IsDir()) {
+			if d.IsDir() && rel != "." {
+				return filepath.SkipDir
+			}
+			if rel == "." {
+				return nil
+			}
+			return nil
+		}
+		target := filepath.Join(dst, rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case d.IsDir():
+			if err := os.MkdirAll(target, info.Mode().Perm()); err != nil {
+				return err
+			}
+			return os.Chmod(target, info.Mode().Perm())
+		case info.Mode()&os.ModeSymlink != 0:
+			link, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			os.RemoveAll(target)
+			return os.Symlink(link, target)
+		case info.Mode().IsRegular():
+			return copyFileMode(p, target, info.Mode().Perm())
+		default:
 			return nil
 		}
 	})
