@@ -118,9 +118,22 @@ func publishPorts(dir, boxIP string, ports []string, pid int, stderr *os.File) e
 			return err
 		}
 		listen := "0.0.0.0:" + hostPort
-		probe, err := net.Listen("tcp", listen)
-		if err != nil {
-			return fmt.Errorf("-p %s: %v", spec, err)
+		// Probe with patience: the forwarder of the previous box checks only
+		// every 500 ms whether its box is gone, so at a restart the port is
+		// still held for a moment. Failing at once would turn every
+		// force-recreate of a published port into an error (measured
+		// 05.12.2026: "bind: address already in use" on the new start).
+		var probe net.Listener
+		var probeErr error
+		for attempt := 0; attempt < 12; attempt++ {
+			probe, probeErr = net.Listen("tcp", listen)
+			if probeErr == nil {
+				break
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		if probeErr != nil {
+			return fmt.Errorf("-p %s: %v", spec, probeErr)
 		}
 		probe.Close()
 

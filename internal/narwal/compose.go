@@ -196,7 +196,7 @@ func composePath(given string) (string, error) {
 
 // runCompose is the entry point. "config" prints the plan it read; up and down
 // come next and are refused until they exist, so nothing pretends to run.
-func runCompose(args []string, stdout, stderr *os.File) int {
+func runCompose(args []string, stdin, stdout, stderr *os.File) int {
 	action := ""
 	file := ""
 	var rest []string
@@ -210,9 +210,9 @@ func runCompose(args []string, stdout, stderr *os.File) int {
 			}
 			file = args[i+1]
 			i++
-		case strings.HasPrefix(args[i], "--format="):
+		case strings.HasPrefix(args[i], "--format=") || strings.HasPrefix(args[i], "--rmi="):
 			post = append(post, args[i])
-		case args[i] == "-d" || args[i] == "--detach" || args[i] == "--force" || args[i] == "--no-build" || args[i] == "--build":
+		case args[i] == "-d" || args[i] == "--detach" || args[i] == "--force" || args[i] == "--force-recreate" || args[i] == "--force-reload" || args[i] == "--remove-orphans" || args[i] == "--no-build" || args[i] == "--build" || args[i] == "--rmi":
 			post = append(post, args[i])
 		case strings.HasPrefix(args[i], "-"):
 			fmt.Fprintf(stderr, "narwal compose: unknown flag %q\n", args[i])
@@ -244,18 +244,28 @@ func runCompose(args []string, stdout, stderr *os.File) int {
 	if abs, err := filepath.Abs(source); err == nil {
 		source = abs
 	}
-	detach, force, noBuild := false, false, false
+	detach, force, noBuild, orphans := false, false, false, false
+	rmi := ""
 	jsonOut := ""
 	services := ""
 	for _, a := range rest {
 		switch a {
 		case "-d", "--detach":
 			detach = true
-		case "--force":
+		case "--force", "--force-recreate", "--force-reload":
+			// docker calls this --force-recreate; --force-reload is the name
+			// people type, and both are accepted here.
 			force = true
+		case "--remove-orphans":
+			orphans = true
 		case "--no-build":
 			noBuild = true
+		case "--rmi":
+			rmi = "local"
 		default:
+			if strings.HasPrefix(a, "--rmi=") {
+				rmi = strings.TrimPrefix(a, "--rmi=")
+			}
 			if strings.HasPrefix(a, "--format=") {
 				jsonOut = strings.TrimPrefix(a, "--format=")
 			}
@@ -269,16 +279,33 @@ func runCompose(args []string, stdout, stderr *os.File) int {
 		if !detach {
 			fmt.Fprintln(stderr, "narwal compose: up runs detached in this version; use -d for the foreground form")
 		}
-		return runComposeUp(project, source, force, noBuild, stdout, stderr)
+		return runComposeUp(project, source, force, noBuild, orphans, stdout, stderr)
 	case "down":
-		return runComposeDown(project, stdout, stderr)
+		return runComposeDown(project, rmi, stdout, stderr)
 	case "ps":
 		return runComposePs(project, jsonOut, stdout, stderr)
 	case "logs":
-		return 2
+		// "logs" takes an optional service name as its first argument.
+		return runComposeLogs(project, firstArg(rest), stdout, stderr)
+	case "exec":
+		if firstArg(rest) == "" {
+			fmt.Fprintln(stderr, "narwal compose: exec needs a service and a command")
+			return 2
+		}
+		return runComposeExec(project, firstArg(rest), rest[1:], stdin, stdout, stderr)
 	}
 	fmt.Fprintf(stderr, "narwal compose: %q is not a command (config, up, down, ps)\n", action)
 	return 2
+}
+
+// firstArg returns the first non-flag argument, "" when there is none.
+func firstArg(args []string) string {
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			return a
+		}
+	}
+	return ""
 }
 
 // composeConfig prints what was understood, in a stable order, so a wrong file

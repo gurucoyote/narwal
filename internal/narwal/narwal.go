@@ -143,7 +143,7 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 	case "cp":
 		return runCP(rest, stdin, stdout, stderr)
 	case "compose":
-		return runCompose(args[1:], stdout, stderr)
+		return runCompose(args[1:], stdin, stdout, stderr)
 	case "cache":
 		return runCache(args[1:], stdout, stderr)
 	case "rmi":

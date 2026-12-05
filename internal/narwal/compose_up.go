@@ -15,10 +15,11 @@ import (
 // composeUpState is what "up" leaves behind so that "down" and "ps" find the
 // project again without re-reading the file by hand.
 type composeUpState struct {
-	Project string            `json:"project"`
-	File    string            `json:"file"`
-	Started map[string]string `json:"started"` // service -> box name
-	Time    time.Time         `json:"time"`
+	Project  string            `json:"project"`
+	File     string            `json:"file"`
+	Started  map[string]string `json:"started"` // service -> box name
+	Networks []string          `json:"networks,omitempty"`
+	Time     time.Time         `json:"time"`
 }
 
 func composeStatePath(project string) string {
@@ -36,11 +37,24 @@ type composeRun struct {
 // runComposeUp brings a project up: one network, then the services in
 // depends_on order. Everything that fails is reported and leaves the rest
 // running only when --force was given.
-func runComposeUp(project *composeProject, source string, force bool, noBuild bool, stdout, stderr *os.File) int {
+func runComposeUp(project *composeProject, source string, force, noBuild, orphans bool, stdout, stderr *os.File) int {
 	ctx := &composeRun{project: project, source: source}
 	if err := ctx.ensureNetworks(); err != nil {
 		fmt.Fprintf(stderr, "narwal compose: %v\n", err)
 		return 1
+	}
+	if orphans {
+		// Services that the file no longer names leave their boxes behind
+		// unless asked to go away; docker asks for exactly that.
+		if old, err := loadComposeState(projectName(project)); err == nil && old != nil {
+			for svc, box := range old.Started {
+				if _, ok := project.Services[svc]; ok {
+					continue
+				}
+				runStop([]string{box}, stdout, stderr, true)
+				fmt.Fprintf(stdout, "Removed %s\n", box)
+			}
+		}
 	}
 	order, err := topoOrder(project)
 	if err != nil {
@@ -56,10 +70,18 @@ func runComposeUp(project *composeProject, source string, force bool, noBuild bo
 		box, err := ctx.startService(name, force, noBuild, stdout, stderr)
 		if err != nil {
 			fmt.Fprintf(stderr, "narwal compose: service %q: %v\n", name, err)
-			if len(started) > 0 {
-				saveComposeState(composeUpState{Project: projectName(project), File: source, Started: started, Time: time.Now()})
-				fmt.Fprintln(stderr, "narwal compose: the services that started are still running; down removes them")
+			// Merge with what an earlier up left behind: overwriting the state
+			// with only this run's services would hide the running boxes from
+			// down (measured 05.12.2026: down afterwards found an empty state).
+			if old, err := loadComposeState(projectName(project)); err == nil && old != nil {
+				for k, v := range old.Started {
+					if _, ok := started[k]; !ok {
+						started[k] = v
+					}
+				}
 			}
+			saveComposeState(composeUpState{Project: projectName(project), File: source, Started: started, Networks: ctxNetworks(project), Time: time.Now()})
+			fmt.Fprintln(stderr, "narwal compose: the services that started are still running; down removes them")
 			return 1
 		}
 		started[name] = box
@@ -68,7 +90,7 @@ func runComposeUp(project *composeProject, source string, force bool, noBuild bo
 	// The state is written after every service, so an aborted up still leaves
 	// down something to remove. A half up without a state file would leave
 	// boxes behind that nobody can find again.
-	state := composeUpState{Project: projectName(project), File: source, Started: started, Time: time.Now()}
+	state := composeUpState{Project: projectName(project), File: source, Started: started, Networks: ctxNetworks(project), Time: time.Now()}
 	if err := saveComposeState(state); err != nil {
 		fmt.Fprintf(stderr, "narwal compose: %v\n", err)
 		return 1
@@ -113,12 +135,24 @@ func (ctx *composeRun) networkNames() []string {
 func (ctx *composeRun) startService(name string, force, noBuild bool, stdout, stderr *os.File) (string, error) {
 	svc := ctx.project.Services[name]
 	boxName := ctx.boxName(name)
+	if force {
+		// The box goes away before anything is rebuilt: a rebuild under the
+		// same tag needs the image free, and rmi refuses while a box holds it.
+		if _, err := os.Stat(boxDir(boxName)); err == nil {
+			runStop([]string{boxName}, stdout, stderr, true)
+		}
+	}
 	if svc.Build != nil && !noBuild {
 		tag := projectName(ctx.project) + "-" + name + ":latest"
 		if _, err := imageForBuild(tag, stderr); err == nil && !force {
 			// A previous up already built it; docker reuses it rather than
 			// refusing. Only --force rebuilds.
 		} else {
+			// A rebuild under the same tag is refused by the store, and
+			// --force-recreate means "build it again", not "fail".
+			if err == nil && force {
+				runRmi([]string{tag}, stdout, stderr)
+			}
 			if err := ctx.buildService(name, svc.Build, stderr, stdout); err != nil {
 				return "", fmt.Errorf("build: %w", err)
 			}
@@ -187,9 +221,13 @@ func (ctx *composeRun) startService(name string, force, noBuild bool, stdout, st
 	dir := boxDir(boxName)
 	if _, err := os.Stat(dir); err == nil {
 		if st, err := readBoxState(dir); err == nil && boxAlive(st.PID) {
-			return "", fmt.Errorf("a box named %q is already running (up would start it again with --force)", boxName)
+			if !force {
+				return "", fmt.Errorf("a box named %q is already running (up would start it again with --force-recreate)", boxName)
+			}
+			runStop([]string{boxName}, stdout, stderr, true)
+		} else {
+			os.RemoveAll(dir)
 		}
-		os.RemoveAll(dir)
 	}
 	// The address has to be taken before launch: the box's init refuses to start
 	// without one ("network: \"\" is not an address", measured 05.12.2026 on
@@ -314,7 +352,7 @@ func topoOrder(p *composeProject) ([]string, error) {
 }
 
 // runComposeDown stops and removes the project's boxes and its network.
-func runComposeDown(project *composeProject, stdout, stderr *os.File) int {
+func runComposeDown(project *composeProject, rmi string, stdout, stderr *os.File) int {
 	state, err := loadComposeState(projectName(project))
 	if err != nil || state == nil {
 		fmt.Fprintln(stderr, "narwal compose: this project is not up")
@@ -331,11 +369,22 @@ func runComposeDown(project *composeProject, stdout, stderr *os.File) int {
 		fmt.Fprintf(stdout, "Removed %s\n", box)
 	}
 	// The network only goes away when up made it: the default network belongs to
-	// the store, not to one project.
-	if len(project.Networks) > 0 {
-		for _, n := range ctxNetworks(project) {
-			if err := netDown(n); err != nil {
-				fmt.Fprintf(stderr, "narwal compose: %v\n", err)
+	// the store, not to one project. The state knows which ones they were, so
+	// down also cleans up when the file changed since up.
+	nets := ctxNetworks(project)
+	if len(state.Networks) > 0 {
+		nets = state.Networks
+	}
+	for _, n := range nets {
+		if err := netDown(n); err != nil {
+			fmt.Fprintf(stderr, "narwal compose: %v\n", err)
+		}
+	}
+	if rmi == "local" {
+		for svc := range project.Services {
+			if project.Services[svc].Build != nil {
+				img := projectName(project) + "-" + svc + ":latest"
+				runRmi([]string{img}, stdout, stderr)
 			}
 		}
 	}
@@ -482,4 +531,50 @@ func allocateOn(netName, box string) (string, error) {
 		return "", err
 	}
 	return ip, nil
+}
+
+// runComposeLogs prints the services' logs with the service name in front, the
+// way docker compose does. --tail and -f are accepted and reported.
+func runComposeLogs(project *composeProject, service string, stdout, stderr *os.File) int {
+	names := make([]string, 0, len(project.Services))
+	for n := range project.Services {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	if service != "" {
+		if _, ok := project.Services[service]; !ok {
+			fmt.Fprintf(stderr, "narwal compose: no service %q\n", service)
+			return 1
+		}
+		names = []string{service}
+	}
+	state, _ := loadComposeState(projectName(project))
+	for _, name := range names {
+		box := name
+		if state != nil {
+			if b, ok := state.Started[name]; ok {
+				box = b
+			}
+		}
+		fmt.Fprintf(stdout, "%s |\n", name)
+		runLogs([]string{box}, stdout, stderr)
+	}
+	return 0
+}
+
+// runComposeExec runs a command in a service's box. It is the same machinery as
+// "narwal exec": the box's namespaces are joined and the command runs in them.
+func runComposeExec(project *composeProject, service string, argv []string, stdin, stdout, stderr *os.File) int {
+	if _, ok := project.Services[service]; !ok {
+		fmt.Fprintf(stderr, "narwal compose: no service %q\n", service)
+		return 1
+	}
+	box := service
+	if state, err := loadComposeState(projectName(project)); err == nil && state != nil {
+		if b, ok := state.Started[service]; ok {
+			box = b
+		}
+	}
+	args := append([]string{box}, argv...)
+	return runExec(args, stdin, stdout, stderr)
 }
