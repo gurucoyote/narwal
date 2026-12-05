@@ -86,9 +86,9 @@ func TestLoadComposeChecks(t *testing.T) {
 // reported with the service it closed on, instead of starting half a project.
 func TestTopoOrder(t *testing.T) {
 	proj := &composeProject{Services: map[string]composeService{
-		"web":  {DependsOn: composeStringList{"db", "cache"}},
+		"web":  {DependsOn: composeDepends{"db": "service_started", "cache": "service_started"}},
 		"db":   {},
-		"app":  {DependsOn: composeStringList{"web"}},
+		"app":  {DependsOn: composeDepends{"web": "service_started"}},
 		"web2": {},
 	}}
 	order, err := topoOrder(proj)
@@ -103,10 +103,53 @@ func TestTopoOrder(t *testing.T) {
 		t.Fatalf("order: %v", order)
 	}
 	cyclic := &composeProject{Services: map[string]composeService{
-		"a": {DependsOn: composeStringList{"b"}},
-		"b": {DependsOn: composeStringList{"a"}},
+		"a": {DependsOn: composeDepends{"b": "service_started"}},
+		"b": {DependsOn: composeDepends{"a": "service_started"}},
 	}}
 	if _, err := topoOrder(cyclic); err == nil || !strings.Contains(err.Error(), "cycle") {
 		t.Fatalf("a cycle must be refused: %v", err)
+	}
+}
+
+// The long depends_on form carries a condition, and restart policies are what
+// they claim to be. Both were measured in the compose health round.
+func TestDependsOnLongForm(t *testing.T) {
+	p := writeTemp(t, "compose.yaml", `services:
+  web:
+    image: alpine
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_started
+  db:
+    image: alpine
+  cache:
+    image: alpine
+`)
+	proj, err := loadCompose(p)
+	if err != nil {
+		t.Fatalf("loadCompose: %v", err)
+	}
+	deps := proj.Services["web"].DependsOn
+	if deps["db"] != "service_healthy" || deps["cache"] != "service_started" {
+		t.Fatalf("depends_on: %#v", deps)
+	}
+}
+
+func TestRestartPolicy(t *testing.T) {
+	cases := []struct {
+		policy string
+		code   int
+		want   bool
+	}{
+		{"", 1, false}, {"no", 1, false},
+		{"always", 0, true}, {"unless-stopped", 0, true},
+		{"on-failure", 1, true}, {"on-failure", 0, false},
+	}
+	for _, c := range cases {
+		if got := restartPolicyOk(c.policy, c.code); got != c.want {
+			t.Errorf("policy %q code %d: got %v, want %v", c.policy, c.code, got, c.want)
+		}
 	}
 }

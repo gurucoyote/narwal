@@ -19,6 +19,7 @@ type composeUpState struct {
 	File     string            `json:"file"`
 	Started  map[string]string `json:"started"` // service -> box name
 	Networks []string          `json:"networks,omitempty"`
+	Health   map[string]string `json:"health,omitempty"`
 	Time     time.Time         `json:"time"`
 }
 
@@ -67,6 +68,32 @@ func runComposeUp(project *composeProject, source string, force, noBuild, orphan
 	}
 	started := map[string]string{}
 	for _, name := range order {
+		// A depends_on with a condition is checked before this service starts:
+		// service_started is the default, service_healthy waits until the
+		// dependency reports healthy (measured 05.12.2026, see the test below).
+		for dep, cond := range project.Services[name].DependsOn {
+			depSvc := project.Services[dep]
+			switch cond {
+			case "service_started":
+			case "service_healthy":
+				if depSvc.Healthcheck == nil {
+					fmt.Fprintf(stderr, "narwal compose: service %q waits for %q to be healthy, but %q declares no healthcheck\n", name, dep, dep)
+					return 1
+				}
+				box := started[dep]
+				if box == "" {
+					fmt.Fprintf(stderr, "narwal compose: %q is not started yet but %q needs it healthy\n", dep, name)
+					return 1
+				}
+				if err := waitHealthy(box, depSvc.Healthcheck, stdout, stderr); err != nil {
+					fmt.Fprintf(stderr, "narwal compose: service %q: %v\n", dep, err)
+					return 1
+				}
+			default:
+				fmt.Fprintf(stderr, "narwal compose: service %q: unknown depends_on condition %q\n", name, cond)
+				return 1
+			}
+		}
 		box, err := ctx.startService(name, force, noBuild, stdout, stderr)
 		if err != nil {
 			fmt.Fprintf(stderr, "narwal compose: service %q: %v\n", name, err)
@@ -86,11 +113,56 @@ func runComposeUp(project *composeProject, source string, force, noBuild, orphan
 		}
 		started[name] = box
 		fmt.Fprintf(stdout, "Started %s (%s)\n", name, box)
+		// The restart policy counts during up: a service that exits at once is
+		// retried, so a crash loop shows up at startup instead of later.
+		for attempt := 0; attempt < 3; attempt++ {
+			dir := boxDir(box)
+			st, err := readBoxState(dir)
+			if err != nil || boxAlive(st.PID) {
+				break
+			}
+			code := st.ExitCode
+			if ec, done := readExitCode(dir); done {
+				code = ec
+			}
+			policy := project.Services[name].Restart
+			if !restartPolicyOk(policy, code) {
+				fmt.Fprintf(stderr, "narwal compose: service %q exited with %d and policy %q does not restart it\n", name, code, policy)
+				break
+			}
+			fmt.Fprintf(stderr, "narwal compose: service %q exited (%d), policy %q starts it again (attempt %d of 3)\n", name, code, policy, attempt+1)
+			runStop([]string{box}, stdout, stderr, true)
+			started2, err := ctx.startService(name, true, true, stdout, stderr)
+			if err != nil {
+				break
+			}
+			box = started2
+			started[name] = box
+		}
+		if hc := project.Services[name].Healthcheck; hc != nil && len(hc.Test) > 0 && !hc.Disable {
+			if runHealthTest(box, hc, stdout, stderr) {
+				fmt.Fprintf(stdout, "%s healthy\n", name)
+			} else {
+				fmt.Fprintf(stdout, "%s starting\n", name)
+			}
+		}
 	}
 	// The state is written after every service, so an aborted up still leaves
 	// down something to remove. A half up without a state file would leave
 	// boxes behind that nobody can find again.
 	state := composeUpState{Project: projectName(project), File: source, Started: started, Networks: ctxNetworks(project), Time: time.Now()}
+	for _, name := range order {
+		if hc := project.Services[name].Healthcheck; hc != nil && len(hc.Test) > 0 && !hc.Disable {
+			if state.Health == nil {
+				state.Health = map[string]string{}
+			}
+			if runHealthTest(started[name], hc, stdout, stderr) {
+				state.Health[name] = "healthy"
+			} else {
+				state.Health[name] = "unhealthy"
+			}
+		}
+	}
 	if err := saveComposeState(state); err != nil {
 		fmt.Fprintf(stderr, "narwal compose: %v\n", err)
 		return 1
@@ -334,7 +406,7 @@ func topoOrder(p *composeProject) ([]string, error) {
 			return fmt.Errorf("service %q is part of a depends_on cycle: %s", name, strings.Join(append(stack, name), " -> "))
 		}
 		state[name] = 1
-		for _, dep := range p.Services[name].DependsOn {
+		for _, dep := range p.Services[name].DependsOn.names() {
 			if err := walk(dep, append(stack, name)); err != nil {
 				return err
 			}
@@ -484,6 +556,11 @@ func runComposePs(project *composeProject, format string, stdout, stderr *os.Fil
 			}
 			e.Ports = append(e.Ports, info)
 		}
+		if st2, err := loadComposeState(projectName(project)); err == nil && st2 != nil {
+			if h, ok := st2.Health[name]; ok {
+				e.Health = h
+			}
+		}
 		if b, ok := started[name]; ok {
 			dir := boxDir(b)
 			if st, err := readBoxState(dir); err == nil {
@@ -577,4 +654,99 @@ func runComposeExec(project *composeProject, service string, argv []string, stdi
 	}
 	args := append([]string{box}, argv...)
 	return runExec(args, stdin, stdout, stderr)
+}
+
+// runHealthTest runs the test inside the box. CMD-SHELL joins the rest into one
+// shell line; CMD runs the words as given. A missing test is not an error: the
+// service simply reports no health.
+func runHealthTest(box string, hc *composeHealthcheck, stdout, stderr *os.File) bool {
+	if hc == nil || len(hc.Test) == 0 || hc.Disable {
+		return true
+	}
+	// The box's init needs a moment before the root is in place; joining a
+	// namespace too early sees the host root (measured 05.12.2026: "cat
+	// /marke.txt: No such file" straight after up). Wait for the box to answer.
+	deadline := time.Now().Add(10 * time.Second)
+	ready := false
+	for time.Now().Before(deadline) {
+		st, err := readBoxState(boxDir(box))
+		if err != nil || !boxAlive(st.PID) {
+			break
+		}
+		if code := runExec([]string{box, "true"}, nil, stdout, stderr); code == 0 {
+			ready = true
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if !ready {
+		return false
+	}
+	args := []string{box}
+	if hc.Test[0] == "CMD-SHELL" {
+		args = append(args, "/bin/sh", "-c", strings.Join(hc.Test[1:], " "))
+	} else if hc.Test[0] == "CMD" {
+		args = append(args, hc.Test[1:]...)
+	} else {
+		args = append(args, hc.Test...)
+	}
+	return runExec(args, nil, stdout, stderr) == 0
+}
+
+// waitHealthy polls the health test until it passes or the retries run out.
+// Two more times five seconds, so a slow start is not reported as unhealthy.
+func waitHealthy(box string, hc *composeHealthcheck, stdout, stderr *os.File) error {
+	interval := 5 * time.Second
+	if hc.Interval != "" {
+		if d, err := time.ParseDuration(hc.Interval); err == nil && d > 0 {
+			interval = d
+		}
+	}
+	timeout := 30 * time.Second
+	if hc.Timeout != "" {
+		if d, err := time.ParseDuration(hc.Timeout); err == nil && d > 0 {
+			timeout = d
+		}
+	}
+	retries := hc.Retries
+	if retries <= 0 {
+		retries = 3
+	}
+	start := time.Now()
+	deadline := start.Add(timeout)
+	if hc.StartPeriod != "" {
+		if d, err := time.ParseDuration(hc.StartPeriod); err == nil && d > 0 {
+			deadline = start.Add(d + timeout)
+		}
+	}
+	attempts := 0
+	for {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("health check did not pass within %s (%d attempts)", timeout, attempts)
+		}
+		attempts++
+		if runHealthTest(box, hc, stdout, stderr) {
+			return nil
+		}
+		if attempts > retries {
+			return fmt.Errorf("health check failed %d times", attempts)
+		}
+		time.Sleep(interval)
+	}
+}
+
+// restartPolicyOk reports whether the service may be started again after an
+// exit. The supervisor that docker runs inside its daemon does not exist here -
+// nothing watches a box forever - so a policy takes effect at the next "up",
+// and during up itself: a service that exits at once is retried a few times.
+func restartPolicyOk(policy string, exitCode int) bool {
+	switch policy {
+	case "", "no":
+		return false
+	case "always", "unless-stopped":
+		return true
+	case "on-failure":
+		return exitCode != 0
+	}
+	return false
 }

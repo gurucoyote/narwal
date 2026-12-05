@@ -23,25 +23,83 @@ type composeProject struct {
 }
 
 type composeService struct {
-	Image         string            `yaml:"image,omitempty"`
-	Build         *composeBuild     `yaml:"build,omitempty"`
-	Command       composeStringList `yaml:"command,omitempty"`
-	Entrypoint    composeStringList `yaml:"entrypoint,omitempty"`
-	Environment   composeEnv        `yaml:"environment,omitempty"`
-	Ports         []string          `yaml:"ports,omitempty"`
-	Volumes       []string          `yaml:"volumes,omitempty"`
-	Networks      composeStringList `yaml:"networks,omitempty"`
-	DependsOn     composeStringList `yaml:"depends_on,omitempty"`
-	Restart       string            `yaml:"restart,omitempty"`
-	ContainerName string            `yaml:"container_name,omitempty"`
-	WorkingDir    string            `yaml:"working_dir,omitempty"`
-	User          string            `yaml:"user,omitempty"`
-	Hostname      string            `yaml:"hostname,omitempty"`
+	Image         string              `yaml:"image,omitempty"`
+	Build         *composeBuild       `yaml:"build,omitempty"`
+	Command       composeStringList   `yaml:"command,omitempty"`
+	Entrypoint    composeStringList   `yaml:"entrypoint,omitempty"`
+	Environment   composeEnv          `yaml:"environment,omitempty"`
+	Ports         []string            `yaml:"ports,omitempty"`
+	Volumes       []string            `yaml:"volumes,omitempty"`
+	Networks      composeStringList   `yaml:"networks,omitempty"`
+	DependsOn     composeDepends      `yaml:"depends_on,omitempty"`
+	Healthcheck   *composeHealthcheck `yaml:"healthcheck,omitempty"`
+	Restart       string              `yaml:"restart,omitempty"`
+	ContainerName string              `yaml:"container_name,omitempty"`
+	WorkingDir    string              `yaml:"working_dir,omitempty"`
+	User          string              `yaml:"user,omitempty"`
+	Hostname      string              `yaml:"hostname,omitempty"`
 }
 
 type composeBuild struct {
 	Context    string `yaml:"context,omitempty"`
 	Dockerfile string `yaml:"dockerfile,omitempty"`
+}
+
+// composeDepends is depends_on in both forms: the short list (condition
+// service_started) and the mapping with a condition per service.
+type composeDepends map[string]string
+
+func (d *composeDepends) UnmarshalYAML(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.SequenceNode:
+		var list []string
+		if err := n.Decode(&list); err != nil {
+			return err
+		}
+		*d = composeDepends{}
+		for _, name := range list {
+			(*d)[name] = "service_started"
+		}
+		return nil
+	case yaml.MappingNode:
+		var m map[string]struct {
+			Condition string `yaml:"condition,omitempty"`
+		}
+		if err := n.Decode(&m); err != nil {
+			return err
+		}
+		*d = composeDepends{}
+		for name, v := range m {
+			cond := v.Condition
+			if cond == "" {
+				cond = "service_started"
+			}
+			(*d)[name] = cond
+		}
+		return nil
+	}
+	return fmt.Errorf("want a list or a mapping with conditions")
+}
+
+func (d composeDepends) names() []string {
+	out := make([]string, 0, len(d))
+	for name := range d {
+		out = append(out, name)
+	}
+	return out
+}
+
+// composeHealthcheck is the health check a service declares. The test runs
+// inside the box, exactly as docker runs it, and the result is polled while up
+// is starting the project - never afterwards, because a watcher that reads
+// forever is something nobody can switch off.
+type composeHealthcheck struct {
+	Test        composeStringList `yaml:"test,omitempty"`
+	Interval    string            `yaml:"interval,omitempty"`
+	Timeout     string            `yaml:"timeout,omitempty"`
+	Retries     int               `yaml:"retries,omitempty"`
+	StartPeriod string            `yaml:"start_period,omitempty"`
+	Disable     bool              `yaml:"disable,omitempty"`
 }
 
 type composeNetwork struct {
@@ -133,7 +191,7 @@ func loadCompose(path string) (*composeProject, error) {
 		if svc.Image == "" && svc.Build == nil {
 			return nil, fmt.Errorf("service %q: needs image or build", name)
 		}
-		for _, dep := range svc.DependsOn {
+		for _, dep := range svc.DependsOn.names() {
 			if _, ok := p.Services[dep]; !ok {
 				return nil, fmt.Errorf("service %q: depends_on %q, which is not a service here", name, dep)
 			}
@@ -202,6 +260,12 @@ func runCompose(args []string, stdin, stdout, stderr *os.File) int {
 	var rest []string
 	var post []string
 	for i := 0; i < len(args); i++ {
+		// After "exec" everything is the command: its flags are not ours, and
+		// the way docker compose exec reads it is the same.
+		if action == "exec" {
+			rest = append(rest, args[i:]...)
+			break
+		}
 		switch {
 		case args[i] == "-f" || args[i] == "--file":
 			if i+1 >= len(args) {
