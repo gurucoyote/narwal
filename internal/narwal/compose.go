@@ -38,6 +38,14 @@ type composeService struct {
 	WorkingDir    string              `yaml:"working_dir,omitempty"`
 	User          string              `yaml:"user,omitempty"`
 	Hostname      string              `yaml:"hostname,omitempty"`
+	Profiles      []string            `yaml:"profiles,omitempty"`
+	// Deploy is handled before the strict reader runs (see loadCompose); the
+	// field stays out of the struct so a valid deploy is never silently read.
+	// Deploy is cluster placement (Swarm). narwal does not run one; a file that
+	// asks for it is refused with a pointer to docker instead of quietly
+	// ignored, because a silently ignored key builds something else than the
+	// file says.
+	Deploy *struct{} `yaml:"deploy,omitempty"`
 }
 
 type composeBuild struct {
@@ -172,6 +180,20 @@ func loadCompose(path string) (*composeProject, error) {
 	if err != nil {
 		return nil, err
 	}
+	// deploy is caught before the strict reader runs: with KnownFields it would
+	// report "field replicas not found" instead of the honest answer below.
+	var raw struct {
+		Services map[string]struct {
+			Deploy *yaml.Node `yaml:"deploy,omitempty"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(b, &raw); err == nil {
+		for name, svc := range raw.Services {
+			if svc.Deploy != nil {
+				return nil, fmt.Errorf("service %q: deploy is cluster placement and narwal does not run clusters; use docker instead", name)
+			}
+		}
+	}
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
 	var p composeProject
@@ -240,6 +262,18 @@ func parsePortSpec(spec string) (host, box string, err error) {
 
 // composePath picks the file: --file wins, then compose.yaml, then
 // docker-compose.yml, which is what an agent will have written.
+// skipProfiles removes services whose profile was not selected; the result
+// drives which services a run sees, the same for up and ps.
+func skipProfiles(p *composeProject, selected []string) map[string]bool {
+	skip := map[string]bool{}
+	for name, svc := range p.Services {
+		if len(svc.Profiles) > 0 && !profileActive(svc.Profiles, selected) {
+			skip[name] = true
+		}
+	}
+	return skip
+}
+
 func composePath(given string) (string, error) {
 	if given != "" {
 		return given, nil
@@ -276,6 +310,13 @@ func runCompose(args []string, stdin, stdout, stderr *os.File) int {
 			i++
 		case strings.HasPrefix(args[i], "--format=") || strings.HasPrefix(args[i], "--rmi="):
 			post = append(post, args[i])
+		case args[i] == "--profile":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "narwal compose: --profile needs a name")
+				return 2
+			}
+			post = append(post, "--profile", args[i+1])
+			i++
 		case args[i] == "-d" || args[i] == "--detach" || args[i] == "--force" || args[i] == "--force-recreate" || args[i] == "--force-reload" || args[i] == "--remove-orphans" || args[i] == "--no-build" || args[i] == "--build" || args[i] == "--rmi":
 			post = append(post, args[i])
 		case strings.HasPrefix(args[i], "-"):
@@ -309,11 +350,20 @@ func runCompose(args []string, stdin, stdout, stderr *os.File) int {
 		source = abs
 	}
 	detach, force, noBuild, orphans := false, false, false, false
+	var profiles []string
 	rmi := ""
 	jsonOut := ""
 	services := ""
-	for _, a := range rest {
+	for idx := 0; idx < len(rest); idx++ {
+		a := rest[idx]
 		switch a {
+		case "--profile":
+			if idx+1 >= len(rest) {
+				fmt.Fprintln(stderr, "narwal compose: --profile needs a name")
+				return 2
+			}
+			profiles = append(profiles, rest[idx+1])
+			idx++
 		case "-d", "--detach":
 			detach = true
 		case "--force", "--force-recreate", "--force-reload":
@@ -343,11 +393,11 @@ func runCompose(args []string, stdin, stdout, stderr *os.File) int {
 		if !detach {
 			fmt.Fprintln(stderr, "narwal compose: up runs detached in this version; use -d for the foreground form")
 		}
-		return runComposeUp(project, source, force, noBuild, orphans, stdout, stderr)
+		return runComposeUp(project, source, force, noBuild, orphans, profiles, stdout, stderr)
 	case "down":
 		return runComposeDown(project, rmi, stdout, stderr)
 	case "ps":
-		return runComposePs(project, jsonOut, stdout, stderr)
+		return runComposePs(project, profiles, jsonOut, stdout, stderr)
 	case "logs":
 		// "logs" takes an optional service name as its first argument.
 		return runComposeLogs(project, firstArg(rest), stdout, stderr)

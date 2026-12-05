@@ -38,7 +38,7 @@ type composeRun struct {
 // runComposeUp brings a project up: one network, then the services in
 // depends_on order. Everything that fails is reported and leaves the rest
 // running only when --force was given.
-func runComposeUp(project *composeProject, source string, force, noBuild, orphans bool, stdout, stderr *os.File) int {
+func runComposeUp(project *composeProject, source string, force, noBuild, orphans bool, profiles []string, stdout, stderr *os.File) int {
 	ctx := &composeRun{project: project, source: source}
 	if err := ctx.ensureNetworks(); err != nil {
 		fmt.Fprintf(stderr, "narwal compose: %v\n", err)
@@ -57,7 +57,14 @@ func runComposeUp(project *composeProject, source string, force, noBuild, orphan
 			}
 		}
 	}
-	order, err := topoOrder(project)
+	// Profiles decide which services up starts at all: a service with a profile
+	// only runs when its profile was named. Without filtering, a debug service
+	// would be always-on, which is exactly what profiles exist to prevent.
+	skip := skipProfiles(project, profiles)
+	for name := range skip {
+		fmt.Fprintf(stdout, "Skipped %s (profile %s, not selected)\n", name, project.Services[name].Profiles[0])
+	}
+	order, err := topoOrder(project, skip)
 	if err != nil {
 		fmt.Fprintf(stderr, "narwal compose: %v\n", err)
 		return 1
@@ -389,10 +396,12 @@ func projectName(p *composeProject) string {
 
 // topoOrder sorts services so that each one comes after the ones it depends on.
 // A cycle is reported with the service it closed on.
-func topoOrder(p *composeProject) ([]string, error) {
+func topoOrder(p *composeProject, skip map[string]bool) ([]string, error) {
 	names := make([]string, 0, len(p.Services))
 	for n := range p.Services {
-		names = append(names, n)
+		if !skip[n] {
+			names = append(names, n)
+		}
 	}
 	sort.Strings(names)
 	var out []string
@@ -407,6 +416,9 @@ func topoOrder(p *composeProject) ([]string, error) {
 		}
 		state[name] = 1
 		for _, dep := range p.Services[name].DependsOn.names() {
+			if skip[dep] {
+				continue
+			}
 			if err := walk(dep, append(stack, name)); err != nil {
 				return err
 			}
@@ -524,15 +536,18 @@ type composePortInfo struct {
 	IP          string `json:"IP"`
 }
 
-func runComposePs(project *composeProject, format string, stdout, stderr *os.File) int {
+func runComposePs(project *composeProject, profiles []string, format string, stdout, stderr *os.File) int {
 	state, err := loadComposeState(projectName(project))
 	started := map[string]string{}
 	if err == nil && state != nil {
 		started = state.Started
 	}
 	names := make([]string, 0, len(project.Services))
+	skip := skipProfiles(project, profiles)
 	for n := range project.Services {
-		names = append(names, n)
+		if !skip[n] {
+			names = append(names, n)
+		}
 	}
 	sort.Strings(names)
 	var entries []composePsEntry
@@ -747,6 +762,18 @@ func restartPolicyOk(policy string, exitCode int) bool {
 		return true
 	case "on-failure":
 		return exitCode != 0
+	}
+	return false
+}
+
+// profileActive reports whether one of the service's profiles was selected.
+func profileActive(want, selected []string) bool {
+	for _, p := range selected {
+		for _, w := range want {
+			if p == w {
+				return true
+			}
+		}
 	}
 	return false
 }

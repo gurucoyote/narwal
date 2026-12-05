@@ -91,7 +91,7 @@ func TestTopoOrder(t *testing.T) {
 		"app":  {DependsOn: composeDepends{"web": "service_started"}},
 		"web2": {},
 	}}
-	order, err := topoOrder(proj)
+	order, err := topoOrder(proj, nil)
 	if err != nil {
 		t.Fatalf("topoOrder: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestTopoOrder(t *testing.T) {
 		"a": {DependsOn: composeDepends{"b": "service_started"}},
 		"b": {DependsOn: composeDepends{"a": "service_started"}},
 	}}
-	if _, err := topoOrder(cyclic); err == nil || !strings.Contains(err.Error(), "cycle") {
+	if _, err := topoOrder(cyclic, nil); err == nil || !strings.Contains(err.Error(), "cycle") {
 		t.Fatalf("a cycle must be refused: %v", err)
 	}
 }
@@ -151,5 +151,15 @@ func TestRestartPolicy(t *testing.T) {
 		if got := restartPolicyOk(c.policy, c.code); got != c.want {
 			t.Errorf("policy %q code %d: got %v, want %v", c.policy, c.code, got, c.want)
 		}
+	}
+}
+
+// deploy is cluster placement: the file is refused with the pointer to docker,
+// not with a yaml error about an unknown field.
+func TestDeployIsRefused(t *testing.T) {
+	p := writeTemp(t, "compose.yaml", "services:\n  web:\n    image: alpine\n    deploy:\n      replicas: 3\n")
+	_, err := loadCompose(p)
+	if err == nil || !strings.Contains(err.Error(), "use docker instead") {
+		t.Fatalf("deploy must be refused with the pointer to docker, got %v", err)
 	}
 }
