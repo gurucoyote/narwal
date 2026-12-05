@@ -1,0 +1,258 @@
+package narwal
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// composeProject is the part of a compose.yaml narwal understands. The reader is
+// strict: a key it does not know is an error with its path, because a silently
+// ignored key builds something other than what the file says.
+type composeProject struct {
+	Version  string                    `yaml:"version,omitempty"`
+	Name     string                    `yaml:"name,omitempty"`
+	Services map[string]composeService `yaml:"services"`
+	Networks map[string]composeNetwork `yaml:"networks,omitempty"`
+	Volumes  map[string]map[string]any `yaml:"volumes,omitempty"`
+}
+
+type composeService struct {
+	Image         string            `yaml:"image,omitempty"`
+	Build         *composeBuild     `yaml:"build,omitempty"`
+	Command       composeStringList `yaml:"command,omitempty"`
+	Entrypoint    composeStringList `yaml:"entrypoint,omitempty"`
+	Environment   composeEnv        `yaml:"environment,omitempty"`
+	Ports         []string          `yaml:"ports,omitempty"`
+	Volumes       []string          `yaml:"volumes,omitempty"`
+	Networks      composeStringList `yaml:"networks,omitempty"`
+	DependsOn     composeStringList `yaml:"depends_on,omitempty"`
+	Restart       string            `yaml:"restart,omitempty"`
+	ContainerName string            `yaml:"container_name,omitempty"`
+	WorkingDir    string            `yaml:"working_dir,omitempty"`
+	User          string            `yaml:"user,omitempty"`
+	Hostname      string            `yaml:"hostname,omitempty"`
+}
+
+type composeBuild struct {
+	Context    string `yaml:"context,omitempty"`
+	Dockerfile string `yaml:"dockerfile,omitempty"`
+}
+
+type composeNetwork struct {
+	External bool   `yaml:"external,omitempty"`
+	Driver   string `yaml:"driver,omitempty"`
+}
+
+// composeStringList accepts both "a" and ["a","b"], the way compose does.
+type composeStringList []string
+
+func (l *composeStringList) UnmarshalYAML(n *yaml.Node) error {
+	var one string
+	if err := n.Decode(&one); err == nil {
+		*l = composeStringList{one}
+		return nil
+	}
+	var many []string
+	if err := n.Decode(&many); err != nil {
+		return fmt.Errorf("want a string or a list of strings: %w", err)
+	}
+	*l = many
+	return nil
+}
+
+// composeEnv accepts both the mapping form and the "KEY=VALUE" list form. The
+// result is one ordered list of assignments, later entries winning.
+type composeEnv []string
+
+func (e *composeEnv) UnmarshalYAML(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.MappingNode:
+		var m map[string]*string
+		if err := n.Decode(&m); err != nil {
+			return err
+		}
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if v := m[k]; v != nil {
+				*e = append(*e, k+"="+*v)
+			} else {
+				// A null value means "take it from the caller's environment",
+				// which is compose's reading and costs nothing to keep.
+				if v, ok := os.LookupEnv(k); ok {
+					*e = append(*e, k+"="+v)
+				}
+			}
+		}
+		return nil
+	case yaml.SequenceNode:
+		var list []string
+		if err := n.Decode(&list); err != nil {
+			return err
+		}
+		*e = append(*e, list...)
+		return nil
+	}
+	return fmt.Errorf("want a mapping or a list of KEY=VALUE")
+}
+
+// loadCompose reads and checks a compose file. The checks are the ones that keep
+// a later "up" from failing halfway: a service without image or build, a
+// depends_on naming something that is not there, a port or volume with the wrong
+// shape.
+func loadCompose(path string) (*composeProject, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	var p composeProject
+	if err := dec.Decode(&p); err != nil {
+		return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
+	}
+	if len(p.Services) == 0 {
+		return nil, fmt.Errorf("%s: no services", filepath.Base(path))
+	}
+	names := make([]string, 0, len(p.Services))
+	for name := range p.Services {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		svc := p.Services[name]
+		if svc.Image == "" && svc.Build == nil {
+			return nil, fmt.Errorf("service %q: needs image or build", name)
+		}
+		for _, dep := range svc.DependsOn {
+			if _, ok := p.Services[dep]; !ok {
+				return nil, fmt.Errorf("service %q: depends_on %q, which is not a service here", name, dep)
+			}
+		}
+		for _, port := range svc.Ports {
+			if _, _, err := parsePortSpec(port); err != nil {
+				return nil, fmt.Errorf("service %q: port %q: %w", name, port, err)
+			}
+		}
+		for _, vol := range svc.Volumes {
+			if !strings.Contains(vol, ":") {
+				return nil, fmt.Errorf("service %q: volume %q: want source:target", name, vol)
+			}
+		}
+		for _, netName := range svc.Networks {
+			if len(p.Networks) > 0 {
+				if _, ok := p.Networks[netName]; !ok {
+					return nil, fmt.Errorf("service %q: network %q is not declared", name, netName)
+				}
+			}
+		}
+	}
+	return &p, nil
+}
+
+// parsePortSpec reads "8080:80", "8080:80/tcp" and the short "80" form.
+func parsePortSpec(spec string) (host, box string, err error) {
+	s := strings.TrimSpace(spec)
+	proto := ""
+	if i := strings.IndexByte(s, '/'); i >= 0 {
+		proto = s[i+1:]
+		s = s[:i]
+		if proto != "tcp" && proto != "" {
+			return "", "", fmt.Errorf("only tcp is supported (got %q)", proto)
+		}
+	}
+	parts := strings.Split(s, ":")
+	switch len(parts) {
+	case 1:
+		return "", parts[0], nil
+	case 2:
+		return parts[0], parts[1], nil
+	}
+	return "", "", fmt.Errorf("want HOST:BOX")
+}
+
+// composePath picks the file: --file wins, then compose.yaml, then
+// docker-compose.yml, which is what an agent will have written.
+func composePath(given string) (string, error) {
+	if given != "" {
+		return given, nil
+	}
+	for _, name := range []string{"compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"} {
+		if _, err := os.Stat(name); err == nil {
+			return name, nil
+		}
+	}
+	return "", fmt.Errorf("no compose.yaml in this directory (name one with -f)")
+}
+
+// runCompose is the entry point. "config" prints the plan it read; up and down
+// come next and are refused until they exist, so nothing pretends to run.
+func runCompose(args []string, stdout, stderr *os.File) int {
+	action := ""
+	file := ""
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "-f" || args[i] == "--file":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "narwal compose: -f needs a path")
+				return 2
+			}
+			file = args[i+1]
+			i++
+		case strings.HasPrefix(args[i], "-"):
+			fmt.Fprintf(stderr, "narwal compose: unknown flag %q\n", args[i])
+			return 2
+		default:
+			if action == "" {
+				action = args[i]
+			} else {
+				rest = append(rest, args[i])
+			}
+		}
+	}
+	if action == "" {
+		fmt.Fprintln(stderr, "narwal compose: name a command (config)")
+		return 2
+	}
+	path, err := composePath(file)
+	if err != nil {
+		fmt.Fprintf(stderr, "narwal compose: %v\n", err)
+		return 1
+	}
+	project, err := loadCompose(path)
+	if err != nil {
+		fmt.Fprintf(stderr, "narwal compose: %v\n", err)
+		return 1
+	}
+	switch action {
+	case "config":
+		return composeConfig(project, path, stdout)
+	case "up", "down", "ps", "logs":
+		fmt.Fprintf(stderr, "narwal compose: %q is not built yet; config reads and checks the file\n", action)
+		return 2
+	}
+	fmt.Fprintf(stderr, "narwal compose: %q is not a command (config)\n", action)
+	return 2
+}
+
+// composeConfig prints what was understood, in a stable order, so a wrong file
+// shows up before anything starts.
+func composeConfig(p *composeProject, path string, stdout *os.File) int {
+	out, err := yaml.Marshal(p)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "narwal compose: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "# %s\n%s", path, out)
+	return 0
+}

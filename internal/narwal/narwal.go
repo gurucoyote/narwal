@@ -54,6 +54,8 @@ Commands:
                        one masquerade rule, so boxes can reach outside)
   net-down [--net NAME]
                        remove the bridge
+  compose [-f FILE] config
+                       read compose.yaml and print the plan (up/down follow)
   cache ls | prune [MiB]
                        show or prune the build cache
   rmi IMAGE            remove an image from the store
@@ -138,6 +140,8 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 		return runLoad(rest, stdin, stdout, stderr)
 	case "cp":
 		return runCP(rest, stdin, stdout, stderr)
+	case "compose":
+		return runCompose(args[1:], stdout, stderr)
 	case "cache":
 		return runCache(args[1:], stdout, stderr)
 	case "rmi":
