@@ -81,3 +81,32 @@ func TestLoadComposeChecks(t *testing.T) {
 		}
 	}
 }
+
+// depends_on has to come before the service that needs it, and a cycle is
+// reported with the service it closed on, instead of starting half a project.
+func TestTopoOrder(t *testing.T) {
+	proj := &composeProject{Services: map[string]composeService{
+		"web":  {DependsOn: composeStringList{"db", "cache"}},
+		"db":   {},
+		"app":  {DependsOn: composeStringList{"web"}},
+		"web2": {},
+	}}
+	order, err := topoOrder(proj)
+	if err != nil {
+		t.Fatalf("topoOrder: %v", err)
+	}
+	pos := map[string]int{}
+	for i, n := range order {
+		pos[n] = i
+	}
+	if !(pos["db"] < pos["web"] && pos["web"] < pos["app"]) {
+		t.Fatalf("order: %v", order)
+	}
+	cyclic := &composeProject{Services: map[string]composeService{
+		"a": {DependsOn: composeStringList{"b"}},
+		"b": {DependsOn: composeStringList{"a"}},
+	}}
+	if _, err := topoOrder(cyclic); err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("a cycle must be refused: %v", err)
+	}
+}

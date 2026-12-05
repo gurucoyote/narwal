@@ -54,8 +54,10 @@ Commands:
                        one masquerade rule, so boxes can reach outside)
   net-down [--net NAME]
                        remove the bridge
-  compose [-f FILE] config
-                       read compose.yaml and print the plan (up/down follow)
+  compose [-f FILE] config | up [-d] [--no-build] | down | ps [--format=json]
+                       read compose.yaml, start its services on their project
+                       network (with DROP rules between networks, like docker)
+                       and remove them again
   cache ls | prune [MiB]
                        show or prune the build cache
   rmi IMAGE            remove an image from the store

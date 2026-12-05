@@ -200,6 +200,7 @@ func runCompose(args []string, stdout, stderr *os.File) int {
 	action := ""
 	file := ""
 	var rest []string
+	var post []string
 	for i := 0; i < len(args); i++ {
 		switch {
 		case args[i] == "-f" || args[i] == "--file":
@@ -209,6 +210,10 @@ func runCompose(args []string, stdout, stderr *os.File) int {
 			}
 			file = args[i+1]
 			i++
+		case strings.HasPrefix(args[i], "--format="):
+			post = append(post, args[i])
+		case args[i] == "-d" || args[i] == "--detach" || args[i] == "--force" || args[i] == "--no-build" || args[i] == "--build":
+			post = append(post, args[i])
 		case strings.HasPrefix(args[i], "-"):
 			fmt.Fprintf(stderr, "narwal compose: unknown flag %q\n", args[i])
 			return 2
@@ -234,14 +239,45 @@ func runCompose(args []string, stdout, stderr *os.File) int {
 		fmt.Fprintf(stderr, "narwal compose: %v\n", err)
 		return 1
 	}
+	rest = append(rest, post...)
+	source := filepath.Dir(path)
+	if abs, err := filepath.Abs(source); err == nil {
+		source = abs
+	}
+	detach, force, noBuild := false, false, false
+	jsonOut := ""
+	services := ""
+	for _, a := range rest {
+		switch a {
+		case "-d", "--detach":
+			detach = true
+		case "--force":
+			force = true
+		case "--no-build":
+			noBuild = true
+		default:
+			if strings.HasPrefix(a, "--format=") {
+				jsonOut = strings.TrimPrefix(a, "--format=")
+			}
+		}
+	}
+	_ = services
 	switch action {
 	case "config":
 		return composeConfig(project, path, stdout)
-	case "up", "down", "ps", "logs":
-		fmt.Fprintf(stderr, "narwal compose: %q is not built yet; config reads and checks the file\n", action)
+	case "up":
+		if !detach {
+			fmt.Fprintln(stderr, "narwal compose: up runs detached in this version; use -d for the foreground form")
+		}
+		return runComposeUp(project, source, force, noBuild, stdout, stderr)
+	case "down":
+		return runComposeDown(project, stdout, stderr)
+	case "ps":
+		return runComposePs(project, jsonOut, stdout, stderr)
+	case "logs":
 		return 2
 	}
-	fmt.Fprintf(stderr, "narwal compose: %q is not a command (config)\n", action)
+	fmt.Fprintf(stderr, "narwal compose: %q is not a command (config, up, down, ps)\n", action)
 	return 2
 }
 

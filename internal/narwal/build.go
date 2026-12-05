@@ -1304,3 +1304,14 @@ func imageInUse(dir string) (bool, string) {
 	}
 	return false, ""
 }
+
+// parseDockerfileFile opens a Dockerfile by path and parses it. build and compose
+// both read one, and the open/close/parse order should be written once.
+func parseDockerfileFile(path string) ([]instruction, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return parseDockerfile(f)
+}

@@ -40,6 +40,10 @@ type netConfig struct {
 	Gateway string            `json:"gateway"`
 	Egress  bool              `json:"egress"`
 	Boxes   map[string]string `json:"boxes"`
+	// Aliases maps a box name to the extra names it also answers to. Compose
+	// writes one entry per service so that "web" reaches the box that runs it,
+	// the same way docker puts the container's network aliases into its DNS.
+	Aliases map[string][]string `json:"aliases,omitempty"`
 }
 
 func netRoot() string               { return filepath.Join(storeRoot(), "net") }
@@ -66,7 +70,7 @@ func defaultNetConfig(name string) netConfig {
 	return netConfig{
 		Name: name, Bridge: bridgeName(name),
 		Subnet: defaultNetSubnet, Gateway: defaultNetGateway,
-		Boxes: map[string]string{},
+		Boxes: map[string]string{}, Aliases: map[string][]string{},
 	}
 }
 
@@ -251,7 +255,10 @@ func renderHosts(c *netConfig) string {
 	b.WriteString("127.0.0.1\tlocalhost\n")
 	b.WriteString(c.Gateway + "\tgateway\n")
 	for _, n := range names {
-		b.WriteString(fmt.Sprintf("%s\t%s %s.box %s.narwal\n", c.Boxes[n], n, n, n))
+		// The box's own name first, then its aliases (the service names compose
+		// uses), then the fixed suffixes.
+		aliases := append([]string{n}, c.Aliases[n]...)
+		b.WriteString(fmt.Sprintf("%s\t%s %s.box %s.narwal\n", c.Boxes[n], strings.Join(aliases, " "), n, n))
 	}
 	return b.String()
 }

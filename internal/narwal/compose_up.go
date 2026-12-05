@@ -1,0 +1,485 @@
+//go:build linux
+
+package narwal
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// composeUpState is what "up" leaves behind so that "down" and "ps" find the
+// project again without re-reading the file by hand.
+type composeUpState struct {
+	Project string            `json:"project"`
+	File    string            `json:"file"`
+	Started map[string]string `json:"started"` // service -> box name
+	Time    time.Time         `json:"time"`
+}
+
+func composeStatePath(project string) string {
+	return filepath.Join(storeRoot(), "compose", project+".json")
+}
+
+type composeRun struct {
+	project *composeProject
+	source  string // directory of the compose file, for build contexts
+	netName string
+	// whether the network was created by up and so may go away with down
+	ownsNetwork bool
+}
+
+// runComposeUp brings a project up: one network, then the services in
+// depends_on order. Everything that fails is reported and leaves the rest
+// running only when --force was given.
+func runComposeUp(project *composeProject, source string, force bool, noBuild bool, stdout, stderr *os.File) int {
+	ctx := &composeRun{project: project, source: source}
+	if err := ctx.ensureNetworks(); err != nil {
+		fmt.Fprintf(stderr, "narwal compose: %v\n", err)
+		return 1
+	}
+	order, err := topoOrder(project)
+	if err != nil {
+		fmt.Fprintf(stderr, "narwal compose: %v\n", err)
+		return 1
+	}
+	if !force {
+		// A service that already runs stays up with a fresh start, as docker
+		// does, and the state file is rewritten below.
+	}
+	started := map[string]string{}
+	for _, name := range order {
+		box, err := ctx.startService(name, force, noBuild, stdout, stderr)
+		if err != nil {
+			fmt.Fprintf(stderr, "narwal compose: service %q: %v\n", name, err)
+			if len(started) > 0 {
+				saveComposeState(composeUpState{Project: projectName(project), File: source, Started: started, Time: time.Now()})
+				fmt.Fprintln(stderr, "narwal compose: the services that started are still running; down removes them")
+			}
+			return 1
+		}
+		started[name] = box
+		fmt.Fprintf(stdout, "Started %s (%s)\n", name, box)
+	}
+	// The state is written after every service, so an aborted up still leaves
+	// down something to remove. A half up without a state file would leave
+	// boxes behind that nobody can find again.
+	state := composeUpState{Project: projectName(project), File: source, Started: started, Time: time.Now()}
+	if err := saveComposeState(state); err != nil {
+		fmt.Fprintf(stderr, "narwal compose: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// ensureNetworks creates the project network once. With ip_forward on, the host
+// would otherwise route one network's traffic into another's - which is the
+// situation netInit answers with DROP pairs between every pair of bridges,
+// exactly as docker's driver keeps two user networks apart.
+func (ctx *composeRun) ensureNetworks() error {
+	if names := ctx.networkNames(); len(names) > 0 {
+		for _, n := range names {
+			if err := netInit(n, "", false); err != nil {
+				return fmt.Errorf("network %q: %w (the bridge is built once as root by \"narwal net-init --net ...\")", n, err)
+			}
+		}
+		ctx.netName = names[0]
+		ctx.ownsNetwork = true
+		return nil
+	}
+	// No network in the file: the default one, which narwal ships with.
+	ctx.netName = defaultNetName
+	return nil
+}
+
+func (ctx *composeRun) networkNames() []string {
+	if len(ctx.project.Networks) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(ctx.project.Networks))
+	for n := range ctx.project.Networks {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// startService pulls or builds the image and starts the box detached, with the
+// service name as an alias so other services reach it by its service name.
+func (ctx *composeRun) startService(name string, force, noBuild bool, stdout, stderr *os.File) (string, error) {
+	svc := ctx.project.Services[name]
+	boxName := ctx.boxName(name)
+	if svc.Build != nil && !noBuild {
+		tag := projectName(ctx.project) + "-" + name + ":latest"
+		if _, err := imageForBuild(tag, stderr); err == nil && !force {
+			// A previous up already built it; docker reuses it rather than
+			// refusing. Only --force rebuilds.
+		} else {
+			if err := ctx.buildService(name, svc.Build, stderr, stdout); err != nil {
+				return "", fmt.Errorf("build: %w", err)
+			}
+		}
+	}
+	image := svc.Image
+	if svc.Build != nil {
+		image = projectName(ctx.project) + "-" + name + ":latest"
+	}
+	if svc.Build != nil && noBuild {
+		if _, err := imageForBuild(image, stderr); err != nil {
+			return "", fmt.Errorf("image %s not found and --no-build was given (build it once with up or narwal build)", image)
+		}
+	}
+	imgDir, err := imageForBuild(image, stderr)
+	if err != nil {
+		return "", err
+	}
+	cfg, _ := readImageConfig(imgDir)
+
+	argv := append(append([]string{}, cfg.Config.Entrypoint...), cfg.Config.Cmd...)
+	if len(svc.Entrypoint) > 0 {
+		argv = append([]string{}, svc.Entrypoint...)
+		argv = append(argv, svc.Command...)
+	} else if len(svc.Command) > 0 {
+		argv = append(argv[:len(cfg.Config.Entrypoint)], svc.Command...)
+	}
+	if len(argv) == 0 {
+		argv = []string{"/bin/sh"}
+	}
+	env := append([]string{}, cfg.Config.Env...)
+	for _, kv := range svc.Environment {
+		env = append(env, kv)
+	}
+	cwd := svc.WorkingDir
+	if cwd == "" {
+		cwd = cfg.Config.WorkingDir
+	}
+	if cwd == "" {
+		cwd = "/"
+	}
+	host := svc.Hostname
+	if host == "" {
+		host = name
+	}
+	var mounts []mountSpec
+	for _, v := range svc.Volumes {
+		src, dst, ok := strings.Cut(v, ":")
+		if !ok {
+			continue
+		}
+		abs, err := filepath.Abs(src)
+		if err != nil {
+			return "", err
+		}
+		mounts = append(mounts, mountSpec{Src: abs, Dst: dst})
+	}
+	var ports []string
+	for _, p := range svc.Ports {
+		host, box, err := parsePortSpec(p)
+		if err != nil {
+			return "", err
+		}
+		ports = append(ports, host+":"+box)
+	}
+	dir := boxDir(boxName)
+	if _, err := os.Stat(dir); err == nil {
+		if st, err := readBoxState(dir); err == nil && boxAlive(st.PID) {
+			return "", fmt.Errorf("a box named %q is already running (up would start it again with --force)", boxName)
+		}
+		os.RemoveAll(dir)
+	}
+	// The address has to be taken before launch: the box's init refuses to start
+	// without one ("network: \"\" is not an address", measured 05.12.2026 on
+	// the first compose up). run does the same allocation, and this is where the
+	// request has to happen when the box is started through launch directly.
+	netIP, err := allocateOn(ctx.netName, boxName)
+	if err != nil {
+		return "", err
+	}
+	os.MkdirAll(dir, 0o755)
+	spec := runSpec{
+		Rootfs: filepath.Join(imgDir, "rootfs"), BoxDir: dir, Argv: argv, Env: env, Cwd: cwd,
+		Hostname: host, Mounts: mounts, Net: "boxnet", NetName: ctx.netName, NetIP: netIP, Ports: ports,
+	}
+	b, err := json.Marshal(spec)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "spec.json"), b, 0o644); err != nil {
+		return "", err
+	}
+	code := launch(dir, boxName, image, "boxnet", argv, true, false, "", true, nil, stdout, stderr)
+	if code != 0 {
+		return "", fmt.Errorf("the box did not start (exit %d, see \"narwal logs %s\")", code, boxName)
+	}
+	// The service name is the alias other services use, so it goes into the
+	// network's hosts file beside the box's own name.
+	if err := withNetLock(ctx.netName, func(c *netConfig) error {
+		if c.Aliases == nil {
+			c.Aliases = map[string][]string{}
+		}
+		c.Aliases[boxName] = []string{name}
+		return nil
+	}); err != nil {
+		return "", err
+	}
+	if c, err := loadNetConfig(ctx.netName); err == nil {
+		writeHosts(&c, boxesDir())
+	}
+	return boxName, nil
+}
+
+func (ctx *composeRun) buildService(name string, build *composeBuild, stderr, stdout *os.File) error {
+	ctxDir := build.Context
+	if ctxDir == "" {
+		ctxDir = "."
+	}
+	if !filepath.IsAbs(ctxDir) {
+		ctxDir = filepath.Join(ctx.source, ctxDir)
+	}
+	file := build.Dockerfile
+	if file == "" {
+		file = "Dockerfile"
+	}
+	opts := buildOptions{Tag: projectName(ctx.project) + "-" + name + ":latest", File: file, Context: ctxDir, Net: "pasta", BuildArgs: map[string]string{}}
+	ins, err := parseDockerfileFile(filepath.Join(ctxDir, file))
+	if err != nil {
+		return err
+	}
+	_, err = buildImage(ins, opts, ctxDir, nil, stdout, stderr)
+	return err
+}
+
+// boxName is what docker calls a container: <project>-<service>-1. A plain
+// service name is clearer here, because "narwal logs web" is what an agent types.
+func (ctx *composeRun) boxName(name string) string {
+	if c := ctx.project.Services[name].ContainerName; c != "" {
+		return c
+	}
+	return name
+}
+
+func projectName(p *composeProject) string {
+	if p.Name != "" {
+		return p.Name
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return "narwal"
+	}
+	base := filepath.Base(dir)
+	if base == "" || base == "." {
+		return "narwal"
+	}
+	return base
+}
+
+// topoOrder sorts services so that each one comes after the ones it depends on.
+// A cycle is reported with the service it closed on.
+func topoOrder(p *composeProject) ([]string, error) {
+	names := make([]string, 0, len(p.Services))
+	for n := range p.Services {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var out []string
+	state := map[string]int{}
+	var walk func(name string, stack []string) error
+	walk = func(name string, stack []string) error {
+		switch state[name] {
+		case 2:
+			return nil
+		case 1:
+			return fmt.Errorf("service %q is part of a depends_on cycle: %s", name, strings.Join(append(stack, name), " -> "))
+		}
+		state[name] = 1
+		for _, dep := range p.Services[name].DependsOn {
+			if err := walk(dep, append(stack, name)); err != nil {
+				return err
+			}
+		}
+		state[name] = 2
+		out = append(out, name)
+		return nil
+	}
+	for _, n := range names {
+		if err := walk(n, nil); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// runComposeDown stops and removes the project's boxes and its network.
+func runComposeDown(project *composeProject, stdout, stderr *os.File) int {
+	state, err := loadComposeState(projectName(project))
+	if err != nil || state == nil {
+		fmt.Fprintln(stderr, "narwal compose: this project is not up")
+		return 1
+	}
+	names := make([]string, 0, len(state.Started))
+	for n := range state.Started {
+		names = append(names, n)
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	for _, svc := range names {
+		box := state.Started[svc]
+		runStop([]string{box}, stdout, stderr, true)
+		fmt.Fprintf(stdout, "Removed %s\n", box)
+	}
+	// The network only goes away when up made it: the default network belongs to
+	// the store, not to one project.
+	if len(project.Networks) > 0 {
+		for _, n := range ctxNetworks(project) {
+			if err := netDown(n); err != nil {
+				fmt.Fprintf(stderr, "narwal compose: %v\n", err)
+			}
+		}
+	}
+	removeComposeState(projectName(project))
+	return 0
+}
+
+func ctxNetworks(p *composeProject) []string {
+	names := make([]string, 0, len(p.Networks))
+	for n := range p.Networks {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func saveComposeState(s composeUpState) error {
+	if err := os.MkdirAll(filepath.Join(storeRoot(), "compose"), 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(composeStatePath(s.Project), append(b, '\n'), 0o644)
+}
+
+func loadComposeState(project string) (*composeUpState, error) {
+	b, err := os.ReadFile(composeStatePath(project))
+	if err != nil {
+		return nil, err
+	}
+	var s composeUpState
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+func removeComposeState(project string) {
+	os.Remove(composeStatePath(project))
+}
+
+// runComposePs is "docker compose ps": one JSON object per service, the way
+// docker compose prints it (docker compose ps --format json).
+type composePsEntry struct {
+	Name       string            `json:"Name"`
+	Service    string            `json:"Service"`
+	Image      string            `json:"Image"`
+	ID         string            `json:"ID"`
+	State      string            `json:"State"`
+	Health     string            `json:"Health"`
+	ExitCode   int               `json:"ExitCode"`
+	CreatedAt  string            `json:"CreatedAt"`
+	RunningFor string            `json:"RunningFor"`
+	Ports      []composePortInfo `json:"Ports"`
+	Networks   []string          `json:"Networks"`
+	Labels     map[string]string `json:"Labels"`
+}
+
+type composePortInfo struct {
+	PrivatePort int    `json:"PrivatePort"`
+	PublicPort  int    `json:"PublicPort"`
+	Type        string `json:"Type"`
+	IP          string `json:"IP"`
+}
+
+func runComposePs(project *composeProject, format string, stdout, stderr *os.File) int {
+	state, err := loadComposeState(projectName(project))
+	started := map[string]string{}
+	if err == nil && state != nil {
+		started = state.Started
+	}
+	names := make([]string, 0, len(project.Services))
+	for n := range project.Services {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var entries []composePsEntry
+	for _, name := range names {
+		e := composePsEntry{Name: name, Service: name, State: "created", Health: "", Labels: map[string]string{}}
+		svc := project.Services[name]
+		e.Image = svc.Image
+		if svc.Build != nil {
+			e.Image = projectName(project) + "-" + name + ":latest"
+		}
+		e.Networks = ctxNetworks(project)
+		for _, p := range svc.Ports {
+			h, bx, err := parsePortSpec(p)
+			if err != nil {
+				continue
+			}
+			info := composePortInfo{Type: "tcp", IP: "0.0.0.0"}
+			fmt.Sscanf(bx, "%d", &info.PrivatePort)
+			if h != "" {
+				fmt.Sscanf(h, "%d", &info.PublicPort)
+			}
+			e.Ports = append(e.Ports, info)
+		}
+		if b, ok := started[name]; ok {
+			dir := boxDir(b)
+			if st, err := readBoxState(dir); err == nil {
+				e.ID = st.ID
+				e.CreatedAt = st.Created.UTC().Format("2006-01-02T15:04:05Z")
+				// docker counts from the container's start to now; the string is
+				// what docker prints ("5 minutes ago" is RunningFor there, and
+				// the JSON field carries the same number of seconds).
+				e.RunningFor = time.Since(st.Created).Round(time.Second).String()
+				if boxAlive(st.PID) {
+					e.State = "running"
+				} else {
+					e.State = "exited"
+					e.ExitCode = st.ExitCode
+				}
+			}
+		}
+		if e.Ports == nil {
+			e.Ports = []composePortInfo{}
+		}
+		entries = append(entries, e)
+	}
+	if format == "json" {
+		enc := json.NewEncoder(stdout)
+		for _, e := range entries {
+			enc.Encode(e)
+		}
+		return 0
+	}
+	for _, e := range entries {
+		fmt.Fprintf(stdout, "%-24s %-24s %-8s %s\n", e.Name, e.Image, e.State, e.RunningFor)
+	}
+	return 0
+}
+
+// allocateOn reserves a box address in a network the way run does, so the box
+// starts with the interface it was promised.
+func allocateOn(netName, box string) (string, error) {
+	var ip string
+	if err := withNetLock(netName, func(c *netConfig) error {
+		got, err := allocate(c, box)
+		ip = got
+		return err
+	}); err != nil {
+		return "", err
+	}
+	return ip, nil
+}
