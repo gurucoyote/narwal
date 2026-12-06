@@ -187,6 +187,7 @@ func fallbackExec(spec execSpec, stderr *os.File) int {
 		{"mnt", unix.CLONE_NEWNS},
 		{"uts", unix.CLONE_NEWUTS},
 		{"ipc", unix.CLONE_NEWIPC},
+		{"net", unix.CLONE_NEWNET},
 		{"pid", unix.CLONE_NEWPID},
 	}
 	fds := make([]*os.File, 0, len(joins))
