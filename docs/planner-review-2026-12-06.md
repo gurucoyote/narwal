@@ -160,3 +160,44 @@ eigene Demos hinaus aus.
 - Gute Grundentscheidungen im Entwurf: striktes `KnownFields(true)` in `compose.go:200`, Digest-Prüfung vor dem Entpacken in `pull.go:240-244`, stabiles `imageDirResolved`-Konzept in `store.go:164-174`, `flock`-Sperre für IP-Allokation in `net.go:145-166`, saubere Windows-Abgrenzung per `SetForward` in `narwal_windows.go` und Fail-closed-Prüfung auf `AKMESH_POLICY` in `cmd/narwal/main.go:17-21`.
 - Die vorhandenen Kommentare begründen fast jede Kernel- und Kompatibilitätsentscheidung mit konkreten Messdaten statt Vermutungen.
 
+## Stand am 06.12.2026, abends: alle Befunde geschlossen
+
+Der Tracker ist leer. Jeder Befund hat einen Commit, einen Beleg (Test oder
+Messung am Binary) und einen Schließgrund, der die Grenze der Prüfung nennt.
+Die Messungen stehen in docs/measurements.md, die Abschnitte nennen den Befehl.
+
+- Befund 1, narwal-f5k: 08ccf83. Symlink-Ausbruch beim Entpacken, mit Tests und
+  einem load-Lauf.
+- Befund 2, narwal-pbb: 7101861. Ein Verzeichnis mit :ro ist schreibgeschuetzt,
+  Quelle ist das Verzeichnis der compose-Datei.
+- Befund 3, narwal-nh9: 8c5c494. Kein Schreiben folgt einem Symlink aus dem
+  Image; ADD liest wie COPY.
+- Befund 4, narwal-u92: df54bd0. exec betritt den Net-Namespace auch ohne
+  nsenter. Grenze: kein Unit-Test, der Pfad braucht root.
+- Befund 5, narwal-7ny: c1e97fa. USER aus Image, Dockerfile und compose. Grenze:
+  das Verweigern auf einem Nicht-root-Host ist nicht gemessen.
+- Befund 6, narwal-9f1: 7083549. Jeder Dienst in seinem Netz, external bleibt
+  liegen.
+- Befund 7, narwal-ue7: d707856. Tote -d-Eintraege geben die Adresse frei, bevor
+  neu vergeben wird.
+- Befund 8, narwal-46o: 117d554, Testkorrektur 7555dbf und 9824f79. Die
+  PID-Identitaet laeuft ueber /proc/<pid>/cmdline.
+- Befund 9, narwal-s68: 174d845. pull baut in .incoming und tauscht, start und
+  restart loeschen keine bestehende Box, run und rm raeumen Reste, ADD raeumt
+  seine Tempdatei. Grenze: der Startfehler-Pfad ist nur im Code belegt.
+- Befund 10, narwal-az0: d967115. Eine Namenspruefung fuer alles, was ein Pfad
+  wird; bewusst strenger als docker.
+- Befund 11, narwal-ixs: 39042a7. Der Healthcheck schreibt nach /dev/null, ps
+  --format=json bleibt gueltig (mit jq gemessen).
+- Befund 12, narwal-un1: 37dc146. Getaggte Images funktionieren in build, cp und
+  rmi; rmi auf einem Tag loescht nur den Tag.
+- Befund 13, narwal-7ue: 4401c0b. --help je Unterbefehl, unbekannte Flags mit
+  Exit 2, leere Host-Ports abgelehnt, cp liest aus gestoppten Boxen, zwei
+  Meldungen korrigiert.
+- Befund 14, narwal-p9m: 1b5e3fa. http nur fuer den Host selbst, build --net
+  boxnet verdrahtet, README und AGENTS sagen, was die Tests brauchen.
+
+Nebenbei gefunden und ebenfalls geschlossen: narwal-2xf (exec lief als root,
+50ee88e), narwal-n7a (rm ohne -f, e9528f0), narwal-mcp (49a-Vergleich mit
+docker: Step-Zeilen, Tag ersetzen, EXPOSE und LABEL, f56e0d8) und narwal-gcm
+(Ausgabeform bleibt, 649d71d).
