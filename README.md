@@ -5,6 +5,7 @@ as a box, look into it, tear it down. Compose files with services, dependencies
 and health checks included. No daemon, no docker socket, no host install.
 
     go build -o bin/narwal ./cmd/narwal
+    go install github.com/gurucoyote/narwal/cmd/narwal@latest
 
     narwal pull alpine
     narwal run -d --name web --net none alpine sleep 300
@@ -30,5 +31,6 @@ store (`$NARWAL_ROOT`, by default `$HOME/.cache/narwal`).
 
 ## Licence
 
-BSD 3-Clause; see LICENSE. The u-root and gobusybox notices apply to the akmesh
-build that embeds this code.
+BSD 3-Clause; see LICENSE. What this binary links is recorded in NOTICE, with
+licence and copyright line per module. The u-root and gobusybox notices belong
+to the akmesh build that embeds this code, not to this binary.

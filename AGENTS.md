@@ -51,8 +51,10 @@ test or a documented run exercised it, not when it compiles.
 
 ## Git
 
-Local only; there is no remote. One topic per commit, imperative one-line
-message. Build artefacts (`bin/`, `*.test`) are never tracked.
+Public on GitHub as `github.com/gurucoyote/narwal`; that is the module path and
+the name `go install` resolves. One topic per commit, imperative one-line
+message. Build artefacts (`bin/`, `*.test`) are never tracked, and neither are
+local measurements of someone's machine.
 
 ## Landing the Plane (Session Completion)
 
