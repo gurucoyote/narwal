@@ -1,6 +1,6 @@
 module github.com/gurucoyote/narwal
 
-go 1.26.0
+go 1.26.11
 
 require (
 	git.site.quack-lab.dev/dave/gripgrep v0.17.3
