@@ -70,9 +70,15 @@ func writeEntry(rootfs string, hdr *tar.Header, body io.Reader) error {
 	base := path.Base(name)
 	dir := path.Dir(name)
 
-	// Whiteouts remove what an earlier layer put there.
+	// Whiteouts remove what an earlier layer put there. The directory they name
+	// can be a symlink an earlier layer shipped (measured: "a -> /tmp/x" plus
+	// "a/.wh..wh..opq" emptied /tmp/x), so the check comes before the delete.
 	if base == ".wh..wh..opq" {
-		return clearDir(filepath.Join(rootfs, filepath.FromSlash(dir)))
+		victimDir := filepath.Join(rootfs, filepath.FromSlash(dir))
+		if !insideRoot(rootfs, victimDir) {
+			return fmt.Errorf("opaque whiteout escapes the rootfs")
+		}
+		return clearDir(victimDir)
 	}
 	if strings.HasPrefix(base, ".wh.") {
 		victim := filepath.Join(rootfs, filepath.FromSlash(dir), strings.TrimPrefix(base, ".wh."))
@@ -83,14 +89,16 @@ func writeEntry(rootfs string, hdr *tar.Header, body io.Reader) error {
 	}
 
 	target := filepath.Join(rootfs, filepath.FromSlash(name))
+	// The check has to come before MkdirAll: creating the directory is itself a
+	// write, and it follows a symlink an earlier layer planted.
+	if !insideRoot(rootfs, filepath.Dir(target)) {
+		return fmt.Errorf("path escapes the rootfs")
+	}
 	if hdr.Typeflag == tar.TypeDir {
 		return os.MkdirAll(target, os.FileMode(hdr.Mode)&os.ModePerm|0o700)
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
-	}
-	if !insideRoot(rootfs, filepath.Dir(target)) {
-		return fmt.Errorf("path escapes the rootfs")
 	}
 
 	switch hdr.Typeflag {

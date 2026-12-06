@@ -255,6 +255,19 @@ func tarOut(src string, w io.Writer) error {
 	})
 }
 
+// pathInTree is pathIn plus the symlink check: the entry may not land in a
+// directory that resolves outside root, however the name was spelled.
+func pathInTree(root, p string) (string, error) {
+	full, err := pathIn(root, p)
+	if err != nil {
+		return "", err
+	}
+	if !insideRoot(root, filepath.Dir(full)) {
+		return "", fmt.Errorf("%q leaves the box through a symlink", p)
+	}
+	return full, nil
+}
+
 // tarIn unpacks a tar stream into a directory, refusing entries that escape it.
 func tarIn(r io.Reader, dst string) error {
 	tr := tar.NewReader(r)
@@ -266,7 +279,7 @@ func tarIn(r io.Reader, dst string) error {
 		if err != nil {
 			return err
 		}
-		target, err := pathIn(dst, h.Name)
+		target, err := pathInTree(dst, h.Name)
 		if err != nil {
 			return err
 		}

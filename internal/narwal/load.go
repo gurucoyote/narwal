@@ -174,7 +174,7 @@ func untarAll(r io.Reader, dir string) error {
 		if err != nil {
 			return fmt.Errorf("not a tar archive: %w", err)
 		}
-		target, err := pathIn(dir, h.Name)
+		target, err := pathInTree(dir, h.Name)
 		if err != nil {
 			return err
 		}
@@ -241,7 +241,13 @@ func readDockerSave(dir string) (loadedImage, error) {
 		return loadedImage{}, fmt.Errorf("manifest.json lists no image")
 	}
 	m := mans[0]
-	cfg, err := os.ReadFile(filepath.Join(dir, m.Config))
+	// Config and layer names come from the archive, so they get the same
+	// treatment as any other name from outside: inside the unpacked tree.
+	cfgPath, err := pathInTree(dir, m.Config)
+	if err != nil {
+		return loadedImage{}, fmt.Errorf("config %s: %w", m.Config, err)
+	}
+	cfg, err := os.ReadFile(cfgPath)
 	if err != nil {
 		return loadedImage{}, fmt.Errorf("config %s: %w", m.Config, err)
 	}
@@ -250,7 +256,10 @@ func readDockerSave(dir string) (loadedImage, error) {
 	id := hex.EncodeToString(sum[:])
 	layers := make([]string, 0, len(m.Layers))
 	for _, l := range m.Layers {
-		p := filepath.Join(dir, l)
+		p, err := pathInTree(dir, l)
+		if err != nil {
+			return loadedImage{}, fmt.Errorf("layer %s: %w", l, err)
+		}
 		if !fileExists(p) {
 			return loadedImage{}, fmt.Errorf("layer %s missing from the archive", l)
 		}
@@ -276,7 +285,10 @@ func readOCIArchive(dir string) (loadedImage, error) {
 		return loadedImage{}, fmt.Errorf("index.json lists no image")
 	}
 	md := idx.Manifests[0].Digest
-	mp := blobPath(dir, md)
+	mp, err := blobPath(dir, md)
+	if err != nil {
+		return loadedImage{}, fmt.Errorf("manifest %s: %w", md, err)
+	}
 	mb, err := os.ReadFile(mp)
 	if err != nil {
 		return loadedImage{}, fmt.Errorf("manifest %s: %w", md, err)
@@ -285,13 +297,20 @@ func readOCIArchive(dir string) (loadedImage, error) {
 	if err := json.Unmarshal(mb, &man); err != nil {
 		return loadedImage{}, fmt.Errorf("manifest %s: %w", md, err)
 	}
-	cfg, err := os.ReadFile(blobPath(dir, man.Config.Digest))
+	cfgPath, err := blobPath(dir, man.Config.Digest)
+	if err != nil {
+		return loadedImage{}, fmt.Errorf("config %s: %w", man.Config.Digest, err)
+	}
+	cfg, err := os.ReadFile(cfgPath)
 	if err != nil {
 		return loadedImage{}, fmt.Errorf("config %s: %w", man.Config.Digest, err)
 	}
 	layers := make([]string, 0, len(man.Layers))
 	for _, l := range man.Layers {
-		p := blobPath(dir, l.Digest)
+		p, err := blobPath(dir, l.Digest)
+		if err != nil {
+			return loadedImage{}, fmt.Errorf("layer %s: %w", l.Digest, err)
+		}
 		if !fileExists(p) {
 			return loadedImage{}, fmt.Errorf("layer %s missing from the archive", l.Digest)
 		}
@@ -308,6 +327,13 @@ func readOCIArchive(dir string) (loadedImage, error) {
 	return loadedImage{ref: ref, digest: md, id: id, config: cfg, layers: layers}, nil
 }
 
-func blobPath(dir, digest string) string {
-	return filepath.Join(dir, "blobs", strings.Replace(digest, ":", string(filepath.Separator), 1))
+func blobPath(dir, digest string) (string, error) {
+	rest, ok := strings.CutPrefix(digest, "sha256:")
+	if !ok || len(rest) != 64 {
+		return "", fmt.Errorf("digest %q is not a sha256 digest", digest)
+	}
+	if _, err := hex.DecodeString(rest); err != nil {
+		return "", fmt.Errorf("digest %q is not a sha256 digest", digest)
+	}
+	return filepath.Join(dir, "blobs", "sha256", rest), nil
 }
