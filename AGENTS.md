@@ -1,0 +1,79 @@
+# Agents Guide for narwal
+
+OCI images as short-lived boxes in one Go binary: pull, run, ps, exec, compose.
+No daemon, no containerd, no docker socket - namespaces, overlayfs and netlink
+from the standard library plus `golang.org/x/sys` and `vishvananda/netlink`.
+Code, comments, identifiers and commit messages are English; documents meant
+for Martin are German.
+
+## Where it lives
+
+This repository is the source of the command. The akmesh binary embeds the same
+package as `akmesh narwal` through its own `cmd/narwal`, and there the call runs
+under akmesh's Landlock policy. Nothing is copied: akmesh requires this module
+and replaces it with the local path, the same way it does with kuhl.
+
+The rule that follows from that: a change here must not depend on akmesh
+internals. The one exception that used to exist - the Windows forwarding into
+the akmesh WSL distribution - stays in akmesh, and this repository says honestly
+that boxes need Linux.
+
+## Layout
+
+- `internal/narwal/`: the command. `narwal.go` is the dispatcher and the help
+  text, `compose*.go` the compose front end, `net*.go` the network setup,
+  `exec.go` the way into a running box, `store.go`/`pull.go`/`run.go` the store
+  and the box lifecycle.
+- `cmd/narwal/`: the standalone binary. It refuses a set AKMESH_POLICY instead
+  of running unconfined.
+- `docs/`: the design notes and the measurements that belong to narwal alone.
+
+## Build, test, prove
+
+    go build -o bin/narwal ./cmd/narwal
+    go test ./...
+
+Tests run against the real kernel: they start boxes, so they need root and an
+`alpine` image in the store. A build is not a proof; a change is done when a
+test or a documented run exercised it, not when it compiles.
+
+## Rules that outrank convenience
+
+- Fail closed. A broken policy or a missing namespace exits nonzero; it never
+  falls back to running unconfined.
+- Say what is not done. An unsupported compose field or flag is refused with a
+  reason, not ignored in silence.
+- Follow the tool the agent already knows. Flag spellings and output shapes
+  follow docker, not a cleaner invention of ours.
+- Numbers are human readable and name the command that produced them.
+
+## Git
+
+Local only; there is no remote. One topic per commit, imperative one-line
+message. Build artefacts (`bin/`, `*.test`) are never tracked.
+
+## Landing the Plane (Session Completion)
+
+**When ending a work session**, you MUST complete ALL steps below. Work is NOT complete until `git push` succeeds.
+
+**MANDATORY WORKFLOW:**
+
+1. **File issues for remaining work** - Create issues for anything that needs follow-up
+2. **Run quality gates** (if code changed) - Tests, linters, builds
+3. **Update issue status** - Close finished work, update in-progress items
+4. **PUSH TO REMOTE** - This is MANDATORY:
+   ```bash
+   git pull --rebase
+   bd sync
+   git push
+   git status  # MUST show "up to date with origin"
+   ```
+5. **Clean up** - Clear stashes, prune remote branches
+6. **Verify** - All changes committed AND pushed
+7. **Hand off** - Provide context for next session
+
+**CRITICAL RULES:**
+- Work is NOT complete until `git push` succeeds
+- NEVER stop before pushing - that leaves work stranded locally
+- NEVER say "ready to push when you are" - YOU must push
+- If push fails, resolve and retry until it succeeds

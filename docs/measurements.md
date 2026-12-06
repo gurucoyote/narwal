@@ -1,0 +1,592 @@
+# Messungen: narwal
+
+Jede Zahl hier nennt den Befehl, der sie erzeugt hat, und die Umgebung,
+in der er lief (WSL2 Alpine, als root, Kernel 6.18).
+
+Die Abschnitte bis 06.12.2026 sind aus akmesh/docs/measurements.md
+uebernommen, als der Befehl aus akmesh ausgezogen wurde; Pfade wie
+internal/narwal stimmen in diesem Projekt genauso. Ab 06.12.2026 wird
+hier weitergefuehrt.
+
+## narwal (02.12.2026)
+
+- Groesse des Sammelbinarys mit narwal: 22.778.083 Bytes (21,7 MiB), genommen aus
+  der `report:`-Zeile von `./scripts/build-bb.sh linux`.
+- `pull docker.io/library/alpine:3.20` (eine Schicht), frisches NARWAL_ROOT:
+  `real 0m3,429s`.
+- Start einer Box aus einem liegenden Image, fuenf Laeufe:
+  `/usr/bin/time -f %e ./akmesh narwal run --rm alpine:3.20 /bin/true`
+  -> 0,08 / 0,04 / 0,04 / 0,05 / 0,05 s.
+  Gegenprobe `podman run --rm alpine:3.20 /bin/true`: 0,84 / 0,86 / 0,78 s.
+- Vor dem Umbau fragte `run` bei jedem Start das Manifest ab: 0,97 / 0,94 / 0,95 /
+  1,00 / 0,94 s, also langsamer als podman und reine Wartezeit auf die Registry.
+  Seit `imageFor()` wird ein vorhandenes Image ohne Anfrage benutzt; `narwal pull`
+  ist der Befehl, der auffrischt.
+- Batterie: `./scripts/test-akmesh.sh ./akmesh -g narwal` -> 8 Pruefungen, 0
+  Fehler. Mit `NARWAL_TEST_NET=1` -> 11 Pruefungen, 0 Fehler (pull, run,
+  hostname, ps, stop gegen Docker Hub).
+- Voller Lauf: 528 Pruefungen, 0 Fehler, 25,3 s.
+- `./scripts/help-audit.sh --check ./akmesh` -> exit 0.
+## narwal: JSON, cp und die Docker-Vertraeglichkeit (02.12.2026)
+
+- Sammelbinary mit allen neuen Befehlen: 22.814.947 Bytes (21,8 MiB), aus der
+  `report:`-Zeile von `./scripts/build-bb.sh linux`.
+- `./scripts/test-narwal-compat.sh ./akmesh` -> 16 Pruefungen, 0 Fehler.
+- Voller Batterielauf: 530 Pruefungen, 0 Fehler. Gruppe narwal mit
+  `NARWAL_TEST_NET=1`: 18 Pruefungen, 0 Fehler.
+- Referenz auf diesem Host: `docker --version` meldet 5.8.0, `podman --version`
+  meldet 5.8.0 - docker ist podmans Shim. `docker ps --format json` gibt ein
+  JSON-Array (beginnt mit `[`), 29 Schluessel inklusive `IsInfra`, `Pod`,
+  `Namespaces`, `Restarts`; `docker images --format json` gibt ebenfalls ein
+  Array, 14 Schluessel mit `Id` und `RepoTags`. Docker selbst schreibt eine
+  Zeile je Objekt und nennt Felder `ID` beziehungsweise `Repository`/`Tag` -
+  dieser Unterschied ist gemessen, aber auf diesem Host nicht nachpruefbar
+  (Stufe C), deshalb prueft die Suite nur gemeinsame Semantik.
+- `narwal images --format json`, eine Zeile:
+  `{"ID":"7d35925d79eb","Repository":"alpine","Tag":"3.20",...,"Size":"7.8MB"}`.
+- `narwal version --format json` fuehrt Client und Server mit derselben Version
+  `0.1.0`.
+## narwal: exec, load, save (02.12.2026)
+
+- setns-Befund: `unix.Setns(fd, CLONE_NEWNS)` aus Go -> EINVAL, derselbe
+  Deskriptor aus python (single-threaded) -> Erfolg, ipc/uts aus Go -> Erfolg.
+  Grund: ein Prozess mit mehreren Threads teilt fs_struct; ein Mount-Namespace
+  laesst sich dann nicht wechseln. `nsenter -t PID -m` funktioniert.
+- docker save alpine:3.20 -> 8.099.840 Bytes; narwal load daraus, danach
+  `run --rm alpine:3.20 cat /etc/alpine-release` -> 3.20.10.
+- podman save --format oci-archive -> 3.748.352 Bytes; narwal load daraus -> ok,
+  Image danach 7,8MB entpackt und lauffaehig.
+- narwal save alpine:3.20 -> 8.095.744 Bytes; narwal load daraus -> laeuft;
+  `docker load -i` akzeptiert die Datei ("Loaded image").
+- compat-Suite: 27 Pruefungen, 0 Fehler (exec, load, save enthalten).
+## narwal: tag, inspect, start, restart (02.12.2026)
+
+- compat-Suite mit allen Befehlen: 37 Pruefungen, 0 Fehler.
+- tag kostet kein zweites Image: `meine/alpine:test` hat ein Verzeichnis mit
+  zwei kleinen Dateien (alias, ref); beide Namen zeigen dieselbe Image-ID.
+- start/restart: eine gestoppte Box kommt mit demselben Namen und derselben ID
+  zurueck, das Log beginnt neu; start auf eine laufende Box endet mit 1.
+
+## narwal: Doku und Tests nachgezogen (03.12.2026)
+
+- Befehlszahl des Sammelbinarys: `./akmesh gibtsnicht` zaehlt 145 Namen
+  (Files and text 65, System 45, Documents 14, Network 10, Services 7,
+  Shell 2, Other 1, Containers 1); README sagte vorher 143 und kannte die
+  Containers-Gruppe nicht.
+- Go-Tests: `GOCACHE=/root/akmesh/.cache go test ./internal/narwal -count=1`
+  -> ok, 14 Testfunktionen (davon 8 neu in view_test.go). Die sieben neuen
+  Behauptungen wurden einzeln per Sabotage rot gesehen (splitRefLine,
+  humanSize, humanAge, statusParts, Alias-Aufloesung, ro-Mount, Netz-Ablehnung).
+- Batterie: `./scripts/test-akmesh.sh ./akmesh` -> 537 Pruefungen, 0 Fehler;
+  Gruppe narwal offline 17 Pruefungen (`./scripts/test-akmesh.sh ./akmesh -g narwal`).
+- Hilfe-Gate: `./scripts/help-audit.sh --check` -> exit 0, narwal jetzt
+  enthalten (`narwal --help` 1230 B / 21 Zeilen, `narwal -h` 2117 B / 45
+  Zeilen, beide Exit 0). Vorher las das Skript nur die erste OURS_ALL-Zeile,
+  also fielen mount und narwal still aus dem Gate.
+- Bau: `GOTOOLCHAIN=auto ./scripts/build-bb.sh linux` ->
+  report: akmesh 21.8 MiB (22884579 Bytes), dynamisch verlinkt, gestrippt.
+- Nebenbefund: `go test ./... -count=1` meldete FAIL in
+  TestKillEndsAProcess (kill unter paralleler Last), allein gruen;
+  Ticket acmesh-twjt.
+- Live-Compat-Suite nach dem Nachzug: `./scripts/test-narwal-compat.sh ./akmesh`
+  -> 37 Pruefungen, 0 Fehler, Referenz docker (podman 5.8.0 Shim); deckt pull,
+  tag, inspect, start, restart, exec, cp, save, load und ps live ab.
+
+## narwal Box-Netz gebaut (03.12.2026, WSL2 Alpine, als root)
+
+Entscheidung: Stufe 1 ist der klassische Host-Weg (Bridge, veth, eine
+Masquerade-Regel); narwal laeuft dafuer als root. pasta bleibt Option
+(acmesh-vapx).
+
+    GOTOOLCHAIN=auto ./scripts/build-bb.sh linux
+    report: akmesh is 21.9 MiB (22962403 bytes), dynamically linked, stripped
+
+    ./scripts/test-narwal-net.sh ./akmesh
+    Pruefungen: 16, Fehler: 0
+    (eigenes Netz bolt0, 10.77.0.0/16: net-init, zwei Boxen ping per Name und
+     per n2.box, -p 18099:8080 liefert "netz", Port nach dem Stopp zu,
+     stop gibt die Adresse frei, start nimmt sie wieder, net-down verweigert
+     bei laufenden Boxen und nimmt danach Bridge und veths weg,
+     Subnetz-Kollision wird abgelehnt)
+
+    ./scripts/test-akmesh.sh ./akmesh
+    542 checks, 0 failures
+    (fuenf neue Offline-Pruefungen fuer network ls, kaputtes Subnetz,
+     unbekannte net-init-Flagge und -p ohne boxnet)
+
+    ./scripts/test-narwal-compat.sh ./akmesh
+    37 checks, 0 failures
+
+    GOCACHE=/root/akmesh/.cache go test ./... -count=1
+    alle Pakete gruen
+
+    python3 sabotage_net.py
+    alle 11 Sabotagen wurden rot
+    (Adressvergabe bei .2, Broadcast, parseNet, hosts-Text, hosts-Datei per
+     offenem Handle, splitPort, Doppelvergabe ohne Lock, waitNetReady,
+     Gateway .1, Subnetz-Owner, MAC je Netz)
+
+    ./scripts/help-audit.sh --check ./akmesh
+    help-audit: every command answers --help except the documented u-root gap
+
+    ./akmesh narwal --help | wc -lc
+    21  1230
+
+Gemessen am Host (nur zur Einordnung, nicht Teil der Zusage): `podman version`
+5.8.0, `ip_unprivileged_port_start` = 1024, `/usr/bin/pasta` 2025_06_11.
+
+Grenzen des Stands: boxnet braucht root je Start, `-p` ist TCP und bindet auf
+0.0.0.0, Ports unter 1024 brauchen weiterhin Root oder ein niedrigeres
+`ip_unprivileged_port_start`. Kein DNS-Server: Namen kommen aus `/etc/hosts`.
+
+## WSL-Verwaltung und narwal-Durchreichen (04.12.2026, acmesh-4uu2)
+
+- `./akmesh wsl-list` auf diesem Rechner: vier Distributionen, Default-Stern bei
+  Ubuntu-24.04, `akmesh` dabei (Stopped, Version 2). Auch `./akmesh.exe wsl-list`
+  antwortet so; damit ist die UTF-16-Entschluesselung von wsl.exe belegt.
+- Batterie: Linux 559 Pruefungen 0 Fehler, Windows 408 Pruefungen 0 Fehler;
+  `akmesh` 22.3 MiB (23355619 Bytes), `akmesh.exe` 20.2 MiB (21163008 Bytes).
+- Ein eigener Go-Test je Weg mit einem Stub statt wsl.exe, weil ein Test nicht auf
+  einem Windows-Host laufen kann: 7 in internal/wsl, 10 in internal/wslcmd, 5 in
+  internal/wslrun (Pfaduebersetzung, -it abgelehnt, keine Distribution ohne
+  Terminal, kein WSL, Distribution ohne /bin/akmesh).
+- Offen: die Abnahme am echten Ziel. `/bin/akmesh` in der vorhandenen Distribution
+  `akmesh` stammt vom 26.11. und kennt narwal nicht ("command is not present"),
+  also muss erst ein frisches Image importiert werden (scripts/make-wsl-image.sh,
+  dann wsl-init). Erst danach sind `narwal ps`, `pull` und ein Bind-Mount mit
+  C:-Pfad messbar.
+
+## narwal durchreichen: Abnahme am echten Ziel (04.12.2026, acmesh-4uu2)
+
+Gemessen mit einer Test-Distribution `akmesh-test2`, die `wsl-init` selbst
+angelegt hat; danach wieder entfernt (`wsl-delete --yes`).
+
+- `./akmesh.exe wsl-init --name akmesh-test2 --tar C:\...\akmesh-wsl.tar` legt an:
+  Import, `/bin/akmesh wslconf` als root darin, `wsl --terminate`. Danach
+  `wsl -d akmesh-test2 -u root -- id` = `uid=0(root)`, `/etc/wsl.conf` enthaelt
+  `[user] default=akmesh`.
+- `akmesh.exe narwal ps` (mit `AKMESH_WSL_DISTRO=akmesh-test2`, durch `WSLENV`
+  an die Windows-Seite gereicht) druckt die leere Containertabelle, Exit 0.
+  Ohne WSLENV sieht der exe die Variable nicht - das ist WSL-Interop, kein Fehler.
+- `narwal pull alpine` laedt durch die Distribution (eine Schicht, entpackt);
+  `narwal run --rm alpine echo hallo` gibt `hallo`.
+- Bind-Mount ueber einen Windows-Pfad: `-v C:\Users\...\akmount:/daten` mit
+  `cat /daten/hallo.txt` gibt `durch den mount` - die Uebersetzung nach `/mnt/c`
+  greift.
+- `akmesh.exe ls C:/Windows/System32/drivers/etc` bleibt auf der Windows-Seite.
+- `narwal run -it alpine`: Exit 2, Meldung nennt die Grenze und den Weg ueber
+  `wsl -d akmesh-test2`.
+
+Drei Fehler, die erst am echten Ziel sichtbar wurden (alle behoben):
+
+1. `wsl --import` scheitert mit ERROR_PATH_NOT_FOUND, wenn das Install-Verzeichnis
+   nicht existiert; wsl-init legt es jetzt an.
+2. wsl.exe schreibt eigene Meldungen in UTF-16, reicht aber die Ausgabe des
+   Kindes unveraendert durch. Ein pauschaler Decoder zerlegte `hallo` in
+   Mojibake, ein pauschales Durchreichen die Fehlermeldungen in `D\0a\0s\0`.
+   Jetzt entscheiden die ersten Bytes (NUL-lastig = UTF-16).
+3. Windows-Exitcode 0xFFFFFFFF kam als 4294967295 an; alles ueber 255 wird jetzt 1.
+
+## Funktionaler Stand der narwal-Netze (04.12.2026)
+
+Gemessen auf diesem Host, Dienst in der Box jeweils ein lauschender `nc`.
+
+- `none`: keine Adresse ausser `lo`; kein Weg nach draussen (erwartet).
+- `host`: die Box sieht die Host-Schnittstelle (`eth2 192.168.178.59/24`), also
+  das Host-Netz ohne Trennung.
+- `boxnet`: `narwal net-init` legt die Bruecke `nwnarwal0` mit `10.42.0.1/16`
+  an, die Box bekommt `10.42.0.2/16`. **Ohne `--egress` kommt sie nicht heraus**
+  (gemessen: `wget: download timed out`, `ip_forward=0`, keine MASQUERADE-Regel);
+  mit `narwal net-init --net narwal0 --egress` stehen `ip_forward=1` und genau
+  eine MASQUERADE-Regel, danach liefert `wget http://example.com` die Seite.
+- `boxnet`, eingehend: der Host erreicht die Box nicht. `ping 10.42.0.14` meldet
+  100 % Verlust, `ip neigh` zeigt `10.42.0.14 ... INCOMPLETE`, und `-p` auf
+  `10.42.0.14:8080` liefert keine Daten, obwohl der Host-Listener steht
+  (`:::18182 LISTEN`) und der Dienst in der Box antwortet (`nc` in der Box an
+  `127.0.0.1` gibt seine Antwort aus).
+- `pasta`: eigene Adresse `10.0.2.15/24`, Standardroute ueber `10.0.2.2`,
+  ausgehend samt DNS belegt; eingehend nicht, `-p` ist deshalb abgelehnt (Exit 2).
+  ICMP an das pasta-Gateway bleibt unbeantwortet (1 Paket gesendet, 0 empfangen).
+- Eigene Netze: `narwal network create testnet` legt sie an, aber
+  `narwal run --net testnet` antwortet `--net "testnet" is not supported (none,
+  host, boxnet or pasta)` - die angelegten Netze sind fuer `run` nicht nutzbar.
+
+## narwal build: Dockerfile-Kern (04.12.2026, acmesh-r6jt)
+
+Gebaut wird in einem Staging-Verzeichnis, das erst am Ende nach
+`images/<key>` wandert; ein Abbruch laesst kein halbes Image zurueck. Die
+Basis kommt aus dem Store oder wird gepullt. Jeder `RUN` laeuft in einer Box mit
+dem Build-Rootfs als unterer Schicht; was der Schritt in die obere Schicht
+schreibt, wird danach in das Rootfs gemischt (Whiteouts inklusive), weil die
+Overlay-Mounts im Namensraum des Kindes liegen und von aussen nicht lesbar sind.
+
+Gemessen mit `alpine:3.20` als Basis:
+
+- `narwal build -t bt2:1 --build-arg WHO=Martin .` mit ARG vor und nach FROM,
+  `COPY daten/ /daten/`, `ENTRYPOINT ["/bin/sh","-c"]`, `CMD ["ls /daten &&
+  echo hallo $WHO"]`, `EXPOSE 8080`, `USER nobody`, `LABEL`: Ausgabe
+  `Built bt2:1 (id 96f27f622d5e)`, `narwal run --rm bt2:1` gibt `daten` und
+  `hallo Martin`.
+- `RUN echo "gebaut am $(date +%Y)" > /app/stamp.txt` landet im Image; ein Lauf
+  des Images zeigt `gebaut am 2026` (vorher fehlte die Datei, weil die Box mit
+  `--rm` ihr Verzeichnis samt oberer Schicht wegraeumte - jetzt bleibt sie bis
+  zum Mischen liegen).
+- `narwal save testbuild:1 -o tb1.tar` schreibt 8098304 Bytes.
+- Fehlerfaelle, jeweils mit Zeilennummer: `RUN true` ohne FROM -> "must start
+  with FROM"; `FOO bar` -> "unknown instruction FOO"; zweites FROM -> "a second
+  FROM (multi-stage build) is not supported yet"; `COPY gibtsnicht /x` -> "no
+  such file in the build context".
+- Neu dazu: `narwal rmi IMAGE` (ohne das waere ein zweiter Bau derselben Marke
+  eine Sackgasse); es verweigert, solange eine Box das Image benutzt.
+
+Batterie: Linux 569 Pruefungen 0 Fehler, Windows 408 Pruefungen 0 Fehler,
+`help-audit --check` sauber. Groessen: `akmesh` 22.4 MiB (23445731 Bytes),
+`akmesh.exe` 20.2 MiB (21173248 Bytes).
+
+Noch nicht: Cache (jeder Bau ist ein Vollbau), Multi-Stage, `ADD` mit URLs,
+`.dockerignore`, `HEALTHCHECK`, `SHELL`, `COPY --from`.
+
+## narwal build: Multi-Stage (04.12.2026)
+
+Jede `FROM`-Zeile ist jetzt eine eigene Stufe mit eigenem Rootfs und eigener
+Bildkonfiguration. Nur die letzte Stufe wird ein Image; die frueheren existieren,
+damit `COPY --from=NAME` aus ihnen lesen kann, und ihr Staging-Verzeichnis wird am
+Ende entfernt. `FROM <stufe>` nimmt das Rootfs einer frueheren Stufe als Basis,
+`COPY --from=<bild>` liest aus einem Image im Store.
+
+Gemessen, `ms1:1` aus zwei Stufen:
+
+- `FROM alpine:3.20 AS bau` mit `WORKDIR /src` und einem `RUN`, das
+  `/out/nachricht.txt` und `/out/liste.txt` schreibt; danach `FROM alpine:3.20`
+  und `COPY --from=bau /out/ /app/` plus `COPY --from=alpine:3.20
+  /etc/alpine-release /app/version.txt`.
+- `narwal run --rm ms1:1` gibt `aus der Bau-Stufe`, dann `liste.txt` und
+  `nachricht.txt`, dann `3.20.10` - die Dateien der Bau-Stufe sind da, und die
+  zweite Copy-Quelle (ein Image, keine Stufe) auch.
+- Die Bau-Stufe ist nicht im Image: `ls /src` meldet "No such file or directory".
+- Ein Quellpfad mit Schraegstrich am Ende bedeutet "der Inhalt dieses
+  Verzeichnisses" wie bei docker: erst danach landeten die Dateien in `/app`
+  statt in `/app/out` (vorher gemessen, dann korrigiert).
+- `COPY --from=gibtsnicht` meldet "no stage named ... and no image of that name"
+  mit dem Pull-Fehler dahinter, statt still zu scheitern.
+
+Batterie: Linux 571 Pruefungen 0 Fehler (zwei neue fuer Multi-Stage), Windows
+408 Pruefungen 0 Fehler, `help-audit --check` sauber. Groessen: `akmesh` 22.4 MiB
+(23458019 Bytes), `akmesh.exe` 20.2 MiB (21173248 Bytes).
+
+Still offen: Cache, `ADD` mit URLs, `.dockerignore`, `HEALTHCHECK`, `SHELL`.
+
+## narwal build: .dockerignore (05.12.2026, acmesh-gzo8)
+
+Weil ein Image weitergegeben wird und ein Archiv aus `narwal save` erst recht, ist
+`.dockerignore` hier kein Transportfilter wie bei docker, sondern der Schutz davor,
+dass `.env`, Schluessel und `.git` in das Image wandern. Gemessen vorher, Kontext
+mit `.env`, `.git/HEAD`, `node_modules/a.js`, `COPY * /app/`: im Image lagen
+`.env`, `.git`, `Dockerfile`, `app.txt` und `node_modules`.
+
+Die Musterpruefung ist gripgreps Gitignore-Maschine (`glob.Set` aus
+`git.site.quack-lab.dev/dave/gripgrep/glob`), nicht ein zweiter Glob: dieselbe
+Syntax wie `.gitignore` - verankerte Muster, `**`, `!`-Ausnahmen, Zeichenklassen,
+letzte Regel gewinnt. Der Kommentar im Code nennt den Grund: eine getestete
+Maschine schlaegt zwei, die auseinanderlaufen.
+
+Gemessen mit `.env`, `.git`, `node_modules`, `*.log`, `!logs/keep.log`:
+
+- `COPY * /app/` legt nur `app.txt`, `logs` und `Dockerfile` ab; `.env`, `.git` und
+  `node_modules` fehlen.
+- `COPY .env /app/.env` wird mit "excluded by .dockerignore" abgelehnt, also auch
+  der ausdrueckliche Weg zu einer ausgeschlossenen Datei.
+- `COPY logs/ /app/logs/` bringt mit der Ausnahmen-Regel nur `keep.log`; vorher
+  lag `a.log` daneben, weil die Pruefung fuer die Wurzel einer Copy nicht lief -
+  gefunden durch diesen Test, korrigiert.
+- Eine Regel, die git selbst ablehnt (abschliessender Backslash, offene
+  Alternativgruppe), bricht den Bau mit Zeilennummer ab. Eine ungeschlossene
+  Zeichenklasse ist dagegen bei gitignore kein Fehler, sondern ein literales `[`.
+
+Batterie: Linux 574 Pruefungen 0 Fehler (drei neue), Windows 408 Pruefungen
+0 Fehler, `help-audit --check` sauber. Groessen: `akmesh` 22.4 MiB
+(23470307 Bytes), `akmesh.exe` 20.2 MiB (21173248 Bytes).
+
+## narwal build: Cache (05.12.2026, acmesh-ndiv)
+
+Der Vertrag ist absichtlich streng: gecacht wird nur, was vollstaendig gehasht ist,
+ein Treffer wird immer angezeigt, und ein kaputter Eintrag heisst neu bauen statt
+halb anwenden. Der Schluessel ist eine Kette - Basis-Image (Hash seiner
+`image.json`), dann je Instruktion ein Hash ueber den Text davor und den Schritt
+selbst; `COPY` geht mit einem Hash der tatsaechlich geschriebenen Dateien ein, damit
+eine geaenderte Quelldatei alles dahinter entwertet. Gecacht werden `RUN`-Schritte
+(der teure Teil); `COPY` und die Metadateninstruktionen schieben nur die Kette.
+
+Gemessen, Dockerfile mit COPY, `RUN sleep 1`, zweitem RUN:
+
+- Erster Bau: alle Schritte laufen. Zweiter Bau mit gleichem Text: `CACHED step 3/5`
+  und `CACHED step 4/5`, Bild identisch.
+- `inhalt.txt` geaendert: kein Treffer, alle RUN laufen neu, das Ergebnis enthaelt
+  den neuen Inhalt (`verarbeitet` und `zwei`) - die Kette ueber COPY greift.
+- RUN-Text geaendert: nur dieser Schritt und die folgenden laufen.
+- `--no-cache`: kein Treffer, nichts wird gespeichert.
+- Loeschung im Cache: `RUN rm -f /etc/alpine-release`, danach ein zweiter Bau nur
+  aus dem Cache - der Lauf zeigt `datei ist weg` und
+  `ls: /etc/alpine-release: No such file or directory`, also dieselbe Loeschung.
+  Dabei fiel auf, dass overlayfs eine Loeschung hier als Zeichengeraet 0:0 unter
+  dem Originalnamen ablegt und nicht als `.wh.`-Datei; beides wird jetzt als
+  Loeschung gelesen, und im Cache-Tar wird die 0:0-Form als `.wh.`-Eintrag
+  geschrieben, weil `extractLayer` nur diese kennt.
+- Absichtlich verfaelschter Eintrag: `does not match its checksum, rebuilding the
+  step` - nur dieser Schritt wird neu gebaut, das Bild bleibt korrekt.
+- `narwal cache ls` listet Eintraege mit Groesse (z. B. 3.5 KiB, 2.0 KiB),
+  `narwal cache prune N` raeumt auf die aeltesten zuerst; `prune 0` leert alles.
+
+Grenze, die bleibt: ein `RUN`, das aus dem Netz holt, ist bei gleichem Text ein
+Treffer - wie bei docker. Frische Pakete verlangen `--no-cache`.
+
+Batterie: Linux 576 Pruefungen 0 Fehler (zwei neue: Treffer und `--no-cache`),
+Windows 408 Pruefungen 0 Fehler. Groessen: `akmesh` 22.4 MiB, `akmesh.exe`
+20.2 MiB (21173248 Bytes).
+
+## narwal build: Formen, die ein Agent schreibt (05.12.2026, acmesh-syvl)
+
+- `RUN ["/bin/sh","-c","echo $GRUSS > /g.txt"]` (Ausfuehrungsform) laeuft, mit
+  Argumentersetzung wie bei der Shellform - gemessen: das Bild gibt `hallo welt` aus.
+- `ENV GRUSS   hallo welt` (alte Form, ein Paar ohne Gleichheitszeichen) setzt die
+  Variable auf den Rest der Zeile; vorher blieb sie still leer.
+- `ADD` kann zwei Dinge mehr als `COPY`: ein Archiv wird entpackt (`ADD paket.tgz
+  /entpackt/` ergibt `/entpackt/innen.txt`) und eine URL wird geholt
+  (`ADD http://127.0.0.1:18411/seite.txt /netz/seite.txt`). Die erste Fassung legte
+  das Ziel immer als Verzeichnis an, also `/netz/seite.txt/seite.txt`; Ziel ohne
+  Schraegstrich am Ende ist jetzt die Datei selbst.
+- `--target bau` baut nur diese Stufe (gemessen: zwei Instruktionen statt vier);
+  ein unbekannter Name bricht mit `no stage of that name` ab.
+- `--build-arg NAME` ohne Wert nimmt den Wert aus der Umgebung des Aufrufs - wie
+  docker; gemessen `NAME=Martin ... --build-arg NAME` ergibt `name=Martin`.
+
+Batterie: Linux 578 Pruefungen 0 Fehler, Windows 408 Pruefungen 0 Fehler.
+
+## narwal compose: config liest und prueft die Datei (05.12.2026, acmesh-ovi1)
+
+Erster Schritt des Compose-Teils: `narwal compose [-f FILE] config` liest
+compose.yaml (sonst compose.yml, docker-compose.yml, docker-compose.yaml), prueft
+sie und gibt aus, was verstanden wurde. Gestartet wird noch nichts; `up`, `down`,
+`ps` und `logs` sagen ausdruecklich, dass sie noch nicht gebaut sind, statt etwas
+vorzutaeuschen.
+
+Verstanden werden `name`, `services` (image, build mit context/dockerfile,
+command und entrypoint in Kurz- und Listenform, environment als Abbildung und als
+KEY=VALUE-Liste, ports, volumes, networks, depends_on, restart, container_name,
+working_dir, user, hostname), `networks` und `volumes`. Unbekannte Schluessel
+werden mit Zeile abgelehnt (`field irgendwas not found in type
+narwal.composeService`), damit eine stillschweigend ignorierte Zeile nicht ein
+anderes Bild baut als die Datei beschreibt.
+
+Geprueft und gemessen mit einer Beispieldatei (zwei Dienste, Netz, depends_on,
+Ports, environment in beiden Formen):
+
+- `config` gibt den gelesenen Plan in fester Ordnung aus.
+- Dienst ohne `image` und ohne `build` -> `needs image or build`.
+- `depends_on: [cache]` ohne solchen Dienst -> `depends_on "cache", which is not a
+  service here`.
+- `53:53/udp` -> `only tcp is supported`.
+- `volumes: ["nur-ein-pfad"]` -> `want source:target`.
+- Unbekannter Schluessel -> Fehler mit Zeile.
+
+Abhaengigkeit: `gopkg.in/yaml.v3` (MIT wie die anderen, siehe
+docs/design/akmesh.md).
+
+Batterie: Linux 581 Pruefungen 0 Fehler (drei neue fuer compose), Windows 408
+Pruefungen 0 Fehler. Groessen: `akmesh` 22.8 MiB (23871715 Bytes), `akmesh.exe`
+20.2 MiB (21181952 Bytes).
+
+## narwal compose: up, down, ps und die DROP-Regeln (05.12.2026, acmesh-nt1y)
+
+`narwal compose up -d` legt das Projektnetz an (genau eine `netInit`-Runde, also
+auch das DROP-Paar je Brückenpaar, wie docker seine Netze voneinander haelt),
+startet die Dienste in depends_on-Reihenfolge ab, gibt jedem die Dienstnamen als
+Alias in der Hosts-Datei des Netzes, und schreibt einen Zustand, damit `down`
+wiederfindet, was `up` gebaut hat. `down` stoppt und entfernt die Boxen in
+umgekehrter Reihenfolge und loescht das Netz, das up gebaut hat. `ps` gibt je
+Dienst eine JSON-Zeile aus (Name, Service, Image, ID, State, Health, ExitCode,
+CreatedAt, RunningFor, Ports, Networks, Labels), wie `docker compose ps
+--format=json`.
+
+Gemessen an einem Projekt `demo` mit `web` (build) und `db` (image) im Netz
+`vorn`, `depends_on: [db]`:
+
+- `up -d` startet `db` zuerst, dann `web` (genau die Reihenfolge aus depends_on).
+- `iptables -S FORWARD` zeigt `-A FORWARD -i nwvorn -o nwnarwal0 -j DROP` und
+  `-A FORWARD -i nwnarwal0 -o nwvorn -j DROP` - die Trennung, die docker ueber
+  seine Treiber stellt, steht hier als explizite Regel.
+- Port 18420 vom Host verbindet (Python-Connect 5 von 5 mal 0), also der
+  Weiterleiter steht und das Host-Port-Flag greift.
+- In `web` loest `db` auf `10.43.0.3` auf; `/etc/hosts` enthaelt
+  `10.43.0.3 db db db.box db.narwal` und `10.43.0.2 web web web.box web.narwal`.
+- Aus narwal0 heraus ist `10.43.0.3` nicht erreichbar (100 % Paketverlust) - die
+  DROP-Regel greift.
+- `ps --format=json` liefert zwei Objekte, `web` mit `State running` und
+  Ports-Eintrag `{PrivatePort 9000, PublicPort 18420, Type tcp, IP 0.0.0.0}`.
+- `down` entfernt beide Boxen und das Netz; im Store bleibt nur `narwal0`.
+
+Drei Fehler, die die Messung gefunden hat:
+
+1. Die erste Fassung allokierte die IP erst nach dem Start. Die Box weigerte sich
+   mit `network: "" is not an address`. Die Vergabe muss vor dem Start stehen.
+2. Ein zweites `up` brach an einer schon gebauten Marke ab ("exists already").
+   docker baut neu oder nutzt das Vorhandene; hier wird ein vorhandenes Image
+   wiederverwendet, `--force` baut neu.
+3. Ein abgebrochenes `up` hinterliess Boxen ohne Zustandsdatei, sodass `down`
+   sie nicht fand. Der Zustand wird nach jedem Dienst geschrieben.
+
+Batterie: Linux 581 Pruefungen 0 Fehler (zwei neue: up/down/ps an einer echten
+Bruecke, dazu ein Zyklus-Test in Go), Windows 408 Pruefungen 0 Fehler,
+`help-audit --check` sauber. Groessen: `akmesh.exe` 20.2 MiB (21181952 Bytes).
+Noch offen: `restart`-Richtlinien, healthcheck und das Warten darauf, `logs`,
+`exec`, `build --pull`, `restart` pro Dienst.
+
+## narwal compose: logs, exec, force-recreate, orphans, rmi (05.12.2026, acmesh-ddca)
+
+- `narwal compose logs [DIENST]` gibt je Dienst eine Zeile `web |` und dahinter die
+  der Box gesammelten Zeilen aus (gemessen: `web-zeile-1`, `web-zeile-2`).
+- `narwal compose exec DIENST CMD` laeuft ueber die vorhandene `narwal exec`-
+  Maschine in der Box des Dienstes (gemessen: `exec web cat /marke.txt` ergibt
+  `web-bild`).
+- `up --force-recreate` stoppt einen laufenden Dienst, baut sein Bild neu und
+  startet ihn wieder (gemessen). docker kennt kein `--force-reload`; der Name wird
+  als Alias angenommen, weil er so getippt wird.
+- `up --remove-orphans` entfernt Boxen von Diensten, die nicht mehr in der Datei
+  stehen (gemessen: `db` aus der Datei entfernt, `Removed db`, danach kein
+  `db`-Eintrag mehr in `ps -a`).
+- `down --rmi local` entfernt die Bilder, die das Projekt gebaut hat (gemessen:
+  `demo-web` weg).
+- Port-Probe mit Geduld: der Weiterleiter der alten Box prueft nur alle 500 ms,
+  ob seine Box noch lebt, und gibt den Port erst dann frei. Die Probe versucht
+  jetzt 12 mal mit 200 ms Abstand, statt sofort zu scheitern (gemessen: ohne das
+  gibt force-recreate `bind: address already in use`).
+- Ein abgebrochener Start schreibt den Zustand nicht mehr leer ueber den alten:
+  er wird mit den frueher gestarteten Diensten gemergt, damit `down` sie findet
+  (gemessen: nach einem Abbruch findet down beide Boxen).
+
+Batterie: Linux 581 Pruefungen 0 Fehler, Windows 408 Pruefungen 0 Fehler. Der
+up/down-Teil der Batterie braucht eine echte Bruecke und laeuft nur, wenn eine
+da ist; der Beleg oben stammt aus dem Lauf am echten Ziel.
+
+## narwal compose: restart-Richtlinien und healthcheck (05.12.2026, acmesh-cjlk)
+
+- `healthcheck` mit test, interval, timeout, retries, start_period wird wie bei
+  docker in der Box ausgefuehrt und waehrend up abgefragt. `depends_on` mit
+  `condition: service_healthy` wartet, bis die Abhaengigkeit healthy meldet
+  (gemessen: `db healthy` erschien vor `Started web`).
+- `restart` mit no, always, unless-stopped, on-failure wird beim Anlauf
+  angewendet: ein Dienst, der sofort abstirbt, wird bis zu dreimal neu gestartet
+  (gemessen: `flaky` mit exit 3 und on-failure). Ein Dauer-Watcher ueber den
+  Start hinaus gibt es nicht: was dauernd liest, laesst sich nicht abschalten.
+  Die Richtlinie greift also auch beim naechsten up.
+- Die Gesundheits-Abfrage wartet, bis die Box antwortet. Wer zu frueh in einen
+  Namensraum tritt, sieht noch den Host-Root (gemessen 05.12.2026: `cat
+  /marke.txt: No such file` direkt nach up).
+- `compose exec web sh -c '...'`nimmt die Flags des Befehls an. Vorher: `unknown
+  flag "-c"`, weil der eigene Parser sie frass, bevor exec sie sah.
+- Der Exit-Code steht in der Status-Datei der Box, nicht im laufenden Feld des
+  ps; on-failure las zuvor den falschen Code (0 statt 3).
+
+Batterie: Linux 581 Pruefungen 0 Fehler, Windows 408 Pruefungen 0 Fehler,
+`go test ./internal/narwal/` gruen, `help-audit --check` sauber.
+
+## narwal compose: profiles und deploy-Verweis (05.12.2026, acmesh-hjj7)
+
+- `profiles` mit `--profile NAME`: Ein Dienst mit Profil startet nur, wenn sein
+  Profil gewählt wurde; sonst meldet up `Skipped debugger (profile debug, not
+  selected)`. ps sieht dieselbe Auswahl (gemessen: ohne --profile nur `web`,
+  mit `--profile debug` beide).
+- `deploy` wird vor dem strengen Leser abgefangen und mit
+  `deploy is cluster placement and narwal does not run clusters; use docker
+  instead` beantwortet. Ohne den Vorab-Schritt meldete der YAML-Leser
+  `field replicas not found` statt der ehrlichen Antwort.
+- docs/design/narwal-compose-support.md grenzt ab, was geht, was abgelehnt
+  wird und was nicht erzwungen wird: Speich- und CPU-Grenzen, Geraete,
+  privileged, cap_add, benannte Volumes, include,
+  service_completed_successfully und mehr. Grundregel: Was nicht geht und
+  stattdessen still waere, wird abgelehnt.
+
+Batterie: Linux 581 Pruefungen 0 Fehler, Windows 408 Pruefungen 0 Fehler,
+`go test ./internal/narwal/` gruen, `help-audit --check` sauber.
+
+## narwal compose: Teilzustand und Health-Race (06.12.2026)
+
+Szenario mit drei abhaengigen Diensten: docs/narwal-compose-dogfood.md.
+
+Vor dem Fix (akmesh vom 06.12. 13:33, Befehl `narwal compose up -d` mit einem
+cache, dessen Healthcheck nie gruen wird):
+
+    Started db (db) / db starting
+    Started cache (cache) / cache starting
+    narwal compose: service "cache": health check did not pass within 2s (2 attempts)
+    Exit 1
+    narwal compose ps --format=json   -> api/cache/db alle "created", ID leer
+    narwal compose down               -> "narwal compose: this project is not up"
+    narwal ps --format json           -> cache und db "running"
+
+Nach dem Fix, gleicher Ablauf:
+
+    narwal compose ps --format=json | jq -sr '.[] | [.Service,.State,.Health] | @tsv'
+    api	created
+    cache	running	unhealthy
+    db	running	healthy
+    narwal compose down               -> Removed db, Removed cache; danach 0 Boxen
+
+Health-Race, drei Laeufe mit `narwal compose up -d --force-recreate`:
+
+    run 1: exit=0 healthy=3 starting=0
+    run 2: exit=0 healthy=3 starting=0
+    run 3: exit=0 healthy=3 starting=0
+
+Vor dem Fix schwankte dieselbe Datei zwischen "api healthy" und "api starting".
+Groesse unveraendert: `report: akmesh is 22.9 MiB (24023267 bytes), dynamically
+linked, stripped` aus `./scripts/build-bb.sh linux`.
+
+## narwal compose ps: Health live gemessen (06.12.2026, acmesh-o3rf)
+
+Vorher las ps Health aus der State-Datei. Repro: up, dann die Marke in der Box
+entfernen (`narwal exec api rm -f /tmp/api.up`). Die Datei sagte weiter
+
+    jq -c .health /root/.cache/narwal/compose/dogfood.json
+    {"api":"healthy","cache":"healthy","db":"healthy"}
+
+ps nach dem Fix:
+
+    narwal compose ps --format=json | jq -sr '.[] | select(.Service=="api") | .Health'
+    unhealthy
+
+Marke zurueck (`narwal exec api touch /tmp/api.up`), ps wieder healthy.
+Dauer mit `time narwal compose ps --format=json`:
+
+    gesund (drei Dienste, alle healthy)      0m0.031s
+    ein kranker Dienst (vier Proben)         0m0.658s
+
+## narwal exec ohne nsenter (06.12.2026, acmesh-yiqv)
+
+Frage: welche Sichten kann ein Go-Prozess ohne nsenter betreten? Probe unter
+/root/.hermes/cache/scratch/nwalprobe (eigener Prozess je Pruefung), Kernel
+6.18, Box `alpine`, als root:
+
+    uts          verbunden, nodename=narwal
+    ipc          verbunden
+    pid          setns ok, wirkt nur auf Kinder; Kind im Box-pid-Namespace
+                 (pid 14/23/26 dort), Box-/proc lesbar
+    mnt          setns(mnt): invalid argument
+    mnt-unshare  verbunden, Dateibaum=box-root        (nach unshare(CLONE_FS))
+
+Zwei Fallen, gemessen und behoben:
+- Die Namespaces gehoeren dem THREAD, der setns ruft. Ohne
+  runtime.LockOSThread forkt os/exec von einem anderen Thread, das Kind erbt
+  den alten nsproxy und laeuft im Host (hostname BSNB63, Host-/tmp).
+- Die Namenssuche muss ueber den PATH der BOX gehen; exec.LookPath scheiterte
+  in diesem Prozess auch fuer /bin/true, obwohl es im verbundenen Baum liegt.
+  lookInBox stattet den PATH der Box selbst ab.
+
+Ergebnis in narwal (exec.go, Fallback ohne nsenter):
+- exec in der Box ohne nsenter im PATH: pid=26 (Box), hostname=api,
+  Exit 3 wird durchgereicht; /proc/self funktioniert.
+- compose mit PATH nur aus akmesh-Symlinks (kein nsenter):
+  `narwal compose up -d --force-recreate` -> db healthy, cache healthy,
+  api healthy, jq-Gate Exit 0.
+Vorher scheiterte derselbe Lauf an jedem Healthcheck mit
+"narwal exec: no such file or directory".

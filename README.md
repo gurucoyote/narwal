@@ -1,0 +1,33 @@
+# narwal
+
+OCI images as short-lived boxes, in one static Go binary: pull an image, run it
+as a box, look into it, tear it down. Compose files with services, dependencies
+and health checks included. No daemon, no docker socket, no host install.
+
+    go build -o bin/narwal ./cmd/narwal
+
+    narwal pull alpine
+    narwal run -d --name web --net none alpine sleep 300
+    narwal exec web sh -c 'hostname; ls /'
+    narwal compose up -d
+    narwal compose ps --format=json
+
+The command is also embedded in the [akmesh](https://github.com/gurucoyote/akmesh)
+binary as `akmesh narwal`; there it runs under akmesh's Landlock policy. This
+repository is the source of that code: akmesh requires this module instead of
+carrying a copy.
+
+Boxes are Linux namespaces; on Windows nothing here runs, and the binary says
+so instead of pretending.
+
+## Tests
+
+    go test ./...
+
+The tests start real boxes, so they need root and an `alpine` image in the
+store (`$NARWAL_ROOT`, by default `$HOME/.cache/narwal`).
+
+## Licence
+
+BSD 3-Clause; see LICENSE. The u-root and gobusybox notices apply to the akmesh
+build that embeds this code.
