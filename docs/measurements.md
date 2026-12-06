@@ -630,3 +630,19 @@ Klonen (vorher ist nur `0` gemappt, deshalb scheiterte `setgroups` mit
 nicht-root Host hat nur eine id zu vergeben; dort verweigert narwal `user:` mit
 Begruendung, statt still als root zu starten (nicht gemessen, weil dieser Rechner
 als root laeuft).
+
+## narwal: -d-Boxen und ihre Netzadresse (06.12.2026)
+
+Netz `nstale` (10.43.0.0/16), Box `alpine sleep 1..2`, `NARWAL_ROOT` wie oben,
+WSL2 Alpine als root. Gezaehlt mit `grep -c '"NAME"' $NARWAL_ROOT/net/nstale.json`
+und `ip -o link show`.
+
+- Alter Stand, Binary von HEAD: `narwal run -d --name st2 --net boxnet --network nstale`,
+  Ende abwarten, `narwal ps` -> der Eintrag bleibt stehen: `"st2": "10.43.0.2"`.
+- Neuer Stand: derselbe Ablauf, `narwal ps` -> 0 Eintraege; auch ohne ps raeumt der
+  naechste Start im selben Netz auf (s1 nach dem Ende noch 1 Eintrag, nach dem
+  Start von s2 nur noch s2).
+- Das veth verschwindet schon mit dem Netz-Namespace der Box: waehrend die Box
+  laeuft gibt es die Schnittstelle `nv...`, nach ihrem Ende zaehlt
+  `ip -o link show` 0 davon. Liegen bleibt also die Adresse und die Zeile in der
+  hosts-Datei des Netzes, nicht die Schnittstelle.
