@@ -14,12 +14,13 @@ import (
 // process and a fake box directory: the recycled-pid case must leave the
 // stranger alone, the real case must still stop the box.
 
+// startHelper runs this test binary as the stand-in for a box process. A shell
+// would be the obvious helper, but dash rewrites its own argv, and the point of
+// the test is exactly what /proc tells about argv.
 func startHelper(t *testing.T, args ...string) *exec.Cmd {
 	t.Helper()
-	// Two commands, so the shell does not exec into sleep: the shell has to
-	// stay, and it keeps the extra argument (the box dir) in its own argv,
-	// which is what the identity check reads.
-	cmd := exec.Command("sh", append([]string{"-c", "sleep 30; :"}, args...)...)
+	cmd := exec.Command(os.Args[0], append([]string{"-test.run=TestBoxHelperProcess"}, args...)...)
+	cmd.Env = append(os.Environ(), "NARWAL_TEST_HELPER=1")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -28,6 +29,16 @@ func startHelper(t *testing.T, args ...string) *exec.Cmd {
 		cmd.Wait()
 	})
 	return cmd
+}
+
+// TestBoxHelperProcess is a process to look at, not a test: it only acts when
+// startHelper spawned it.
+func TestBoxHelperProcess(t *testing.T) {
+	if os.Getenv("NARWAL_TEST_HELPER") != "1" {
+		return
+	}
+	time.Sleep(30 * time.Second)
+	os.Exit(0)
 }
 
 // helperAlive asks the same question boxAlive asks: kill(pid, 0) still answers
