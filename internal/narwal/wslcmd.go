@@ -28,6 +28,11 @@ Commands here, about the distribution:
 Every other command is handed to the distribution and answered there.
 `
 
+// SetDistroTar gives wsl-init the rootfs this program carries, for a build of
+// this module that embeds one (the standalone binary and akmesh both do). Called
+// once from an init, before any command runs; without it wsl-init asks for --tar.
+func SetDistroTar(b []byte) { wslcmd.SetEmbeddedTar(b) }
+
 // runWSL answers the five commands that manage the distribution itself. They
 // are about a distribution, not inside one, which is why they run where the
 // caller is instead of being handed over. The second result says whether the
