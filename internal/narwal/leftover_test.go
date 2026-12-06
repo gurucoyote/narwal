@@ -93,3 +93,31 @@ func TestStopOnALeftoverDirectoryDoesNotRemoveIt(t *testing.T) {
 		t.Fatal("stop removed a directory it does not own")
 	}
 }
+
+// docker's flags must not be read as box names, and only names are removed.
+func TestRmTakesDockerFlags(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("NARWAL_ROOT", root)
+	for _, name := range []string{"a", "b"} {
+		if err := os.MkdirAll(filepath.Join(root, "boxes", name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := runStop([]string{"-f", "a"}, os.Stdout, os.Stderr, true); code != 0 {
+		t.Fatalf("rm -f a returned %d", code)
+	}
+	if code := runStop([]string{"b", "--volumes"}, os.Stdout, os.Stderr, true); code != 0 {
+		t.Fatalf("rm b --volumes returned %d", code)
+	}
+	for _, name := range []string{"a", "b"} {
+		if _, err := os.Stat(filepath.Join(root, "boxes", name)); err == nil {
+			t.Fatalf("box %q survived", name)
+		}
+	}
+	if code := runStop([]string{"-f"}, os.Stdout, os.Stderr, true); code != 2 {
+		t.Fatalf("rm without a name returned %d, want 2", code)
+	}
+	if code := runStop([]string{"--bad"}, os.Stdout, os.Stderr, true); code != 2 {
+		t.Fatalf("rm --bad returned %d, want 2", code)
+	}
+}

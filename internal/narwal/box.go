@@ -181,12 +181,46 @@ func boxIsProcess(pid int, dir string) bool {
 
 // runStop ends a box: SIGTERM to the box's PID 1, a moment to go away, then
 // SIGKILL. With remove it also forgets the directory.
+// runStop takes docker's flags: -f/--force and -v/--volumes change nothing
+// here (a box never asks, and its writable layer always goes with it), but a
+// script that passes them must not be told the flag is a box name.
 func runStop(args []string, stdout, stderr *os.File, remove bool) int {
-	if len(args) == 0 {
-		fmt.Fprintln(stderr, "narwal stop: name a box")
+	verb := "stop"
+	if remove {
+		verb = "rm"
+	}
+	var names []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-f" || a == "--force" || a == "-v" || a == "--volumes":
+			continue
+		case a == "--":
+			names = append(names, args[i+1:]...)
+			i = len(args)
+		case strings.HasPrefix(a, "-") && len(a) > 1:
+			fmt.Fprintf(stderr, "narwal %s: unknown flag %q\n", verb, a)
+			return 2
+		default:
+			names = append(names, a)
+		}
+	}
+	if len(names) == 0 {
+		fmt.Fprintf(stderr, "narwal %s: name a box\n", verb)
 		return 2
 	}
-	name := args[0]
+	code := 0
+	for _, name := range names {
+		if c := stopOne(name, stdout, stderr, remove); c != 0 {
+			code = c
+		}
+	}
+	return code
+}
+
+// stopOne is one box, end to end: signal it if it still runs, give its network
+// place back, and remove the directory when that is what was asked.
+func stopOne(name string, stdout, stderr *os.File, remove bool) int {
 	dir := boxDir(name)
 	st, err := readBoxState(dir)
 	if err != nil {
