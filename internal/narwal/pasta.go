@@ -158,13 +158,11 @@ func stopPasta(dir string, stderr *os.File) {
 }
 
 // writePastaResolv teaches the box to ask pasta for DNS. The image's own
-// resolv.conf points at WSL's gateway, which does not exist here.
-func writePastaResolv(rootfs string) error {
-	path := filepath.Join(rootfs, "etc", "resolv.conf")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, []byte("nameserver "+pastaDNS+"\n"), 0o644)
+// resolv.conf points at WSL's gateway, which does not exist here. The file
+// lives in the box directory and is bind-mounted into the box: the image is
+// shared by every box and must not be edited.
+func writePastaResolv(boxDir string) error {
+	return os.WriteFile(filepath.Join(boxDir, "resolv.conf"), []byte("nameserver "+pastaDNS+"\n"), 0o644)
 }
 
 // pastaBoxAddr is the address the box gives itself; pastaDNS is the resolver and

@@ -315,9 +315,9 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 				dir = filepath.Join(cfg.Config.WorkingDir, dir)
 			}
 			cfg.Config.WorkingDir = dir
-			if err := os.MkdirAll(filepath.Join(cur.rootfs, dir), 0o755); err != nil {
+			if err := ensureDir(cur.rootfs, dir, 0o755); err != nil {
 				cleanup()
-				return "", err
+				return "", fmt.Errorf("line %d: WORKDIR: %w", in.line, err)
 			}
 		case "COPY":
 			written, err := doCopy(args, ctxDir, cur.rootfs, stages, ig)
@@ -776,7 +776,10 @@ func doCopyInto(args, ctxDir, rootfs string, stages map[string]*stage, ig *ignor
 		}
 	}
 
-	destPath := filepath.Join(rootfs, dest)
+	destPath, err := pathInside(rootfs, dest)
+	if err != nil {
+		return err
+	}
 	destIsDir := strings.HasSuffix(dest, "/")
 	if info, err := os.Stat(destPath); err == nil && info.IsDir() {
 		destIsDir = true
@@ -1016,7 +1019,10 @@ func doAdd(args, ctxDir, rootfs string, stages map[string]*stage, ig *ignoreList
 		return nil, fmt.Errorf("needs a source and a destination")
 	}
 	srcs, dest := fields[:len(fields)-1], fields[len(fields)-1]
-	destPath := filepath.Join(rootfs, dest)
+	destPath, err := pathInside(rootfs, dest)
+	if err != nil {
+		return nil, err
+	}
 	// A destination that ends in "/" or already exists as a directory takes the
 	// file inside it; otherwise the destination is the file itself. The first
 	// version always made a directory, so "ADD url /netz/seite.txt" produced
@@ -1042,7 +1048,26 @@ func doAdd(args, ctxDir, rootfs string, stages map[string]*stage, ig *ignoreList
 			if len(matches) == 0 {
 				return nil, fmt.Errorf("%s: no such file in the build context", src)
 			}
-			local = matches
+			// ADD reads from the context like COPY: no ".." and no file the
+			// .dockerignore excluded (the old code did neither).
+			kept := make([]string, 0, len(matches))
+			for _, m := range matches {
+				rel, err := filepath.Rel(ctxDir, m)
+				if err != nil {
+					return nil, err
+				}
+				if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					return nil, fmt.Errorf("%s is outside the build context", src)
+				}
+				if ig != nil && ig.ignored(rel, isDirOf(m)) {
+					continue
+				}
+				kept = append(kept, m)
+			}
+			if len(kept) == 0 {
+				return nil, fmt.Errorf("%s: excluded by .dockerignore", src)
+			}
+			local = kept
 		}
 		for _, m := range local {
 			if isArchive(m) {

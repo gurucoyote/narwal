@@ -536,7 +536,7 @@ func setupRoot(spec runSpec) error {
 	}
 
 	for _, d := range []string{"proc", "sys", "dev", "dev/pts", "tmp", "run"} {
-		if err := os.MkdirAll(filepath.Join(newroot, d), 0o755); err != nil {
+		if err := ensureDir(newroot, d, 0o755); err != nil {
 			return err
 		}
 	}
@@ -594,11 +594,8 @@ func setupRoot(spec runSpec) error {
 	if spec.Net == "boxnet" {
 		src := filepath.Join(spec.BoxDir, hostsFileName)
 		dst := filepath.Join(newroot, "etc", "hosts")
-		os.MkdirAll(filepath.Dir(dst), 0o755)
-		if _, err := os.Stat(dst); err != nil {
-			if f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
-				f.Close()
-			}
+		if err := ensureFile(newroot, "etc/hosts"); err != nil {
+			return err
 		}
 		if err := bindFile(src, dst, false); err != nil {
 			fmt.Fprintf(os.Stderr, "narwal: /etc/hosts not mounted: %v\n", err)
@@ -609,21 +606,29 @@ func setupRoot(spec runSpec) error {
 			return err
 		}
 	}
-	if spec.Net == "host" || spec.Net == "boxnet" {
-		src, err := filepath.EvalSymlinks("/etc/resolv.conf")
-		if err == nil {
-			dst := filepath.Join(newroot, "etc/resolv.conf")
-			os.MkdirAll(filepath.Dir(dst), 0o755)
-			// A bind mount needs an existing target; images do not ship one.
-			if f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
-				f.Close()
+	if spec.Net == "host" || spec.Net == "boxnet" || spec.Net == "pasta" {
+		// pasta's resolver comes from the box directory: the image's own
+		// resolv.conf must stay untouched, it is shared by every box.
+		src := ""
+		if spec.Net == "pasta" {
+			src = filepath.Join(spec.BoxDir, "resolv.conf")
+		} else if p, err := filepath.EvalSymlinks("/etc/resolv.conf"); err == nil {
+			src = p
+		}
+		if src != "" {
+			dst := filepath.Join(newroot, "etc", "resolv.conf")
+			if err := ensureFile(newroot, "etc/resolv.conf"); err != nil {
+				return err
 			}
 			if err := bindFile(src, dst, true); err != nil {
 				fmt.Fprintf(os.Stderr, "narwal: resolv.conf not mounted: %v\n", err)
 			}
 		}
-	} else if err := loopbackUp(); err != nil {
-		fmt.Fprintf(os.Stderr, "narwal: loopback not raised: %v\n", err)
+	}
+	if spec.Net != "host" && spec.Net != "boxnet" {
+		if err := loopbackUp(); err != nil {
+			fmt.Fprintf(os.Stderr, "narwal: loopback not raised: %v\n", err)
+		}
 	}
 	if err := unix.Sethostname([]byte(spec.Hostname)); err != nil {
 		return fmt.Errorf("set hostname: %w", err)
@@ -632,7 +637,9 @@ func setupRoot(spec runSpec) error {
 		return err
 	}
 	old := filepath.Join(newroot, ".old-root")
-	os.MkdirAll(old, 0o700)
+	if err := ensureDir(newroot, ".old-root", 0o700); err != nil {
+		return err
+	}
 	if err := unix.PivotRoot(newroot, old); err != nil {
 		return fmt.Errorf("pivot_root: %w", err)
 	}
@@ -645,6 +652,52 @@ func setupRoot(spec runSpec) error {
 		_ = err
 	}
 	return nil
+}
+
+// pathInside maps a name from outside - a Dockerfile destination, a WORKDIR, a
+// mount target - onto the tree and refuses it if a symlink on the way carries
+// it out of that tree.
+func pathInside(root, rel string) (string, error) {
+	full := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(rel, "/")))
+	if !insideRoot(root, full) {
+		return "", fmt.Errorf("%q leaves the root %s", rel, root)
+	}
+	return full, nil
+}
+
+// ensureDir makes a directory inside root, never through a symlink that leaves it.
+func ensureDir(root, rel string, mode os.FileMode) error {
+	full, err := pathInside(root, rel)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(full, mode); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ensureFile creates an empty file that a bind mount can land on. An image is
+// allowed to ship "etc/hosts" as a symlink; writing through it would write to
+// the host, because before the pivot the link still resolves there.
+func ensureFile(root, rel string) error {
+	full, err := pathInside(root, rel)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(full); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		if err := os.Remove(full); err != nil {
+			return err
+		}
+	}
+	f, err := os.OpenFile(full, os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 func bindInto(newroot string, m mountSpec) error {

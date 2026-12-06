@@ -74,6 +74,15 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 		GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
 		GidMappingsEnableSetgroups: false,
 	}
+	// pasta's resolver has to exist before the box starts: the box mounts it
+	// read-only over /etc/resolv.conf during setup, and the image stays clean.
+	if netMode == "pasta" {
+		if err := writePastaResolv(dir); err != nil {
+			fmt.Fprintf(stderr, "narwal: %v\n", err)
+			os.RemoveAll(dir)
+			return 1
+		}
+	}
 	if err := child.Start(); err != nil {
 		fmt.Fprintf(stderr, "narwal: %v\n", err)
 		os.RemoveAll(dir)
@@ -117,9 +126,6 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 
 	if netMode == "pasta" {
 		if spec, ok := readSpecOf(dir); ok {
-			if err := writePastaResolv(spec.Rootfs); err != nil {
-				fmt.Fprintf(stderr, "narwal: %v\n", err)
-			}
 			if err := startPasta(dir, child.Process.Pid, spec.Ports, stderr); err != nil {
 				fmt.Fprintf(stderr, "narwal: %v\n", err)
 				child.Process.Kill()
