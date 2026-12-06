@@ -28,3 +28,10 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 func SetForward(forward func(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int) {
 	internal.SetForward(forward)
 }
+
+// SetDistroTar hands the WSL rootfs to wsl-init: the bytes a build embeds, so
+// the command needs no file next to the binary. Without it, wsl-init asks for
+// --tar.
+func SetDistroTar(rootfs []byte) {
+	internal.SetDistroTar(rootfs)
+}
