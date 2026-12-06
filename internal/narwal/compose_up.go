@@ -355,6 +355,7 @@ func (ctx *composeRun) startService(name string, force, noBuild bool, stdout, st
 	if err != nil {
 		return "", err
 	}
+	reconcileNet(netName)
 	netIP, err := allocateOn(netName, boxName)
 	if err != nil {
 		return "", err

@@ -201,6 +201,73 @@ func allocate(c *netConfig, box string) (string, error) {
 	return "", fmt.Errorf("network %q has no free address", c.Name)
 }
 
+// boxStillRunning answers what a leftover address has to be judged by: a
+// detached box's parent exits right after it starts, so nobody in that process
+// ever waits for the box. Its state on disk is the only witness left.
+func boxStillRunning(name string) bool {
+	dir := boxDir(name)
+	if _, err := os.Stat(dir); err != nil {
+		return false
+	}
+	if _, done := readExitCode(dir); done {
+		return false
+	}
+	st, err := readBoxState(dir)
+	if err != nil {
+		return false
+	}
+	return boxAlive(st.PID) && boxIsProcess(st.PID, dir)
+}
+
+// pruneStale frees the addresses of boxes that are gone, and takes their veth
+// with them. Called under the network lock, so the config it edits is the one
+// that gets written back.
+func pruneStale(c *netConfig) []string {
+	var freed []string
+	for name := range c.Boxes {
+		if boxStillRunning(name) {
+			continue
+		}
+		delete(c.Boxes, name)
+		dropVeth(name)
+		freed = append(freed, name)
+	}
+	return freed
+}
+
+// reconcileNet is the explicit form of the same thing, for a command that only
+// looks: "narwal ps" should not leave a dead box's veth behind until the next
+// start happens to clean up.
+func reconcileNet(netName string) int {
+	freed := 0
+	if err := withNetLock(netName, func(c *netConfig) error {
+		freed = len(pruneStale(c))
+		return nil
+	}); err != nil {
+		return 0
+	}
+	if freed > 0 {
+		if c, err := loadNetConfig(netName); err == nil {
+			writeHosts(&c, boxesDir())
+		}
+	}
+	return freed
+}
+
+// reconcileAllNets walks every configured network: the store is the only place
+// that knows which ones exist.
+func reconcileAllNets() {
+	entries, err := os.ReadDir(netRoot())
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".json") {
+			reconcileNet(strings.TrimSuffix(e.Name(), ".json"))
+		}
+	}
+}
+
 func releaseAddress(c *netConfig, box string) {
 	delete(c.Boxes, box)
 }

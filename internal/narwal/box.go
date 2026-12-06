@@ -47,6 +47,12 @@ func splitStat(s string) []string {
 
 // runPS prints one line per box.
 func runPS(args []string, stdout, stderr *os.File) int {
+	// A detached box's parent exits the moment it started the box, so nobody is
+	// left to give the address back. Whoever looks next cleans up: ps is the
+	// command a person runs after the box is gone.
+	if os.Geteuid() == 0 {
+		reconcileAllNets()
+	}
 	all, jsonOut := false, false
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {

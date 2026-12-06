@@ -141,6 +141,20 @@ func detachVeth(dir string) {
 	os.Remove(filepath.Join(dir, "veth"))
 }
 
+// dropVeth removes the host end of a box's pair by its name, for the case where
+// the box directory is already gone and only the interface is left.
+func dropVeth(box string) {
+	name := hostVethName(box)
+	h, err := netlink.NewHandle()
+	if err != nil {
+		return
+	}
+	defer h.Close()
+	if link, err := h.LinkByName(name); err == nil {
+		h.LinkDel(link)
+	}
+}
+
 // configureBoxNet runs inside the box, as PID 1 of its namespaces: give eth0
 // the reserved address and a default route to the bridge. The interface itself
 // was created by the parent.

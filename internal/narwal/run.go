@@ -265,6 +265,9 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 			os.RemoveAll(dir)
 			return 1
 		}
+		// A box whose parent exited long ago still holds its address; give the
+		// stale ones back before asking for a new one.
+		reconcileNet(netName)
 		if err := withNetLock(netName, func(c *netConfig) error {
 			netIP, err = allocate(c, name)
 			return err
