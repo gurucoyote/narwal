@@ -618,11 +618,6 @@ func runComposePs(project *composeProject, profiles []string, format string, std
 			}
 			e.Ports = append(e.Ports, info)
 		}
-		if st2, err := loadComposeState(projectName(project)); err == nil && st2 != nil {
-			if h, ok := st2.Health[name]; ok {
-				e.Health = h
-			}
-		}
 		if b, ok := started[name]; ok {
 			dir := boxDir(b)
 			if st, err := readBoxState(dir); err == nil {
@@ -634,6 +629,17 @@ func runComposePs(project *composeProject, profiles []string, format string, std
 				e.RunningFor = time.Since(st.Created).Round(time.Second).String()
 				if boxAlive(st.PID) {
 					e.State = "running"
+					// Health is measured now instead of read from the state up
+					// wrote: a service that fell over after up must not keep
+					// looking healthy (measured 06.12.2026, acmesh-o3rf). The
+					// state keeps the last stand of up, ps answers for now.
+					if hc := svc.Healthcheck; hc != nil && len(hc.Test) > 0 && !hc.Disable {
+						if runHealthTest(b, hc, stdout, stderr) {
+							e.Health = "healthy"
+						} else {
+							e.Health = "unhealthy"
+						}
+					}
 				} else {
 					e.State = "exited"
 					e.ExitCode = st.ExitCode
