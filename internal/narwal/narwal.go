@@ -65,6 +65,19 @@ Commands:
   rm NAME              stop and forget a box
   version              print the version
 
+Windows (WSL):
+  wsl-init [--name NAME] [--dir DIR] [--tar FILE] [--user NAME]
+           [--hostname NAME] [--version 2]
+                       import a rootfs tar as a WSL distribution, default
+                       narwal-wsl.tar next to the program
+  wsl-list            list the distributions wsl.exe knows
+  wsl-default [NAME]  make a distribution the default one
+  wsl-delete [--name NAME] [--yes]
+                       unregister a distribution; its directory stays
+  wslconf [--path FILE] [--user NAME] [--hostname NAME] [--systemd]
+          [--no-interop] [--no-automount]
+                       write /etc/wsl.conf inside a running distribution
+
 Flags of run:
   --name NAME          name the box (default: generated)
   -d, --detach         start and return instead of waiting
@@ -102,7 +115,7 @@ Environment:
 const Version = "0.1.0"
 
 func versionString() string {
-	return "narwal " + Version + " (akmesh, stage 1)"
+	return "narwal " + Version
 }
 
 // commandHelp is what "narwal CMD --help" prints: one line per command, in the
@@ -163,6 +176,11 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 			fmt.Fprintln(stdout, h)
 			return 0
 		}
+	}
+	// The WSL commands manage the distribution itself; on Windows they run here
+	// too, so the list lives in one place (wslcmd.go).
+	if code, ok := runWSL(sub, rest, stdin, stdout, stderr); ok {
+		return code
 	}
 	switch sub {
 	case "pull":

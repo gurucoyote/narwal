@@ -147,7 +147,7 @@ func Registered(name string) (bool, error) {
 }
 
 // Resolve picks the distribution to use: the one the caller named, otherwise a
-// registered "akmesh", otherwise an error that lists what is there. A silent
+// registered "narwal", otherwise an error that lists what is there. A silent
 // choice is a wrong choice - the caller may be about to put files into it.
 func Resolve(explicit string) (string, error) {
 	if explicit != "" {
@@ -161,15 +161,15 @@ func Resolve(explicit string) (string, error) {
 		}
 		return explicit, nil
 	}
-	ok, err := Registered("akmesh")
+	ok, err := Registered("narwal")
 	if err != nil {
 		return "", err
 	}
 	if ok {
-		return "akmesh", nil
+		return "narwal", nil
 	}
 	names, _ := Names()
-	return "", fmt.Errorf("no akmesh distribution in WSL; registered: %s\ncreate one with: akmesh wsl install", listOrNone(names))
+	return "", fmt.Errorf("no narwal distribution in WSL; registered: %s\ncreate one with: narwal wsl-init", listOrNone(names))
 }
 
 func listOrNone(names []string) string {

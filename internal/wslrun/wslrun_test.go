@@ -17,15 +17,15 @@ func TestTranslate(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{`C:\Users\benutzer\bild.jpg`, "/mnt/c/Users/benutzer/bild.jpg"},
 		{`c:/temp/x`, "/mnt/c/temp/x"},
-		{`\\wsl.localhost\akmesh\root\box.tar`, "/root/box.tar"},
-		{`\\wsl$\akmesh\home\akmesh`, "/home/akmesh"},
+		{`\\wsl.localhost\narwal\root\box.tar`, "/root/box.tar"},
+		{`\\wsl$\narwal\home\narwal`, "/home/narwal"},
 		{`\\wsl.localhost\golang\root\x`, `\\wsl.localhost\golang\root\x`}, // another distribution is not ours
 		// a name, not a path
 		{"alpine", "alpine"},
 		{"/root/already/linux", "/root/already/linux"},
 	}
 	for _, c := range cases {
-		if got := translate(c.in, "akmesh"); got != c.want {
+		if got := translate(c.in, "narwal"); got != c.want {
 			t.Fatalf("translate(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
@@ -58,14 +58,14 @@ func stubWsl(t *testing.T, registered string, hasAkmesh bool) {
 	t.Helper()
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "wsl.exe")
-	akmeshTest := "exit 1"
+	narwalTest := "exit 1"
 	if hasAkmesh {
-		akmeshTest = "exit 0"
+		narwalTest = "exit 0"
 	}
 	script := "#!/bin/sh\n" +
 		"case \"$1\" in\n" +
 		"-l) if [ \"$2\" = \"-v\" ]; then printf '  NAME  STATE  VERSION\\n  " + registered + "  Stopped  2\\n'; else printf '" + registered + "\\n'; fi;;\n" +
-		"-d) if [ \"$6\" = \"test\" ]; then " + akmeshTest + "; fi;;\n" +
+		"-d) if [ \"$6\" = \"test\" ]; then " + narwalTest + "; fi;;\n" +
 		"esac\n"
 	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -88,7 +88,7 @@ func TestNoDistributionWithoutTerminal(t *testing.T) {
 	}
 	data, _ := os.ReadFile(out.Name())
 	text := string(data)
-	if !strings.Contains(text, "akmesh wsl-init") {
+	if !strings.Contains(text, "narwal wsl-init") {
 		t.Fatalf("the way out is not named: %q", text)
 	}
 	if !strings.Contains(text, "Ubuntu-24.04") {
@@ -117,7 +117,7 @@ func TestNoWslAtAll(t *testing.T) {
 
 // TestDistributionWithoutAkmesh: a distribution that is not ours cannot run boxes.
 func TestDistributionWithoutAkmesh(t *testing.T) {
-	stubWsl(t, "akmesh", false)
+	stubWsl(t, "narwal", false)
 	out, err := os.CreateTemp(t.TempDir(), "out")
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +129,7 @@ func TestDistributionWithoutAkmesh(t *testing.T) {
 		t.Fatalf("exit %d, want 1", code)
 	}
 	data, _ := os.ReadFile(out.Name())
-	if !strings.Contains(string(data), "no /bin/akmesh") {
+	if !strings.Contains(string(data), "no /bin/narwal") {
 		t.Fatalf("unclear message: %q", data)
 	}
 }

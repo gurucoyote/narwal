@@ -1,9 +1,9 @@
-// Package wslcmd carries the commands that manage the WSL distribution akmesh is
+// Package wslcmd carries the commands that manage the WSL distribution narwal is
 // handed through to: wsl-init, wsl-list, wsl-default and wsl-delete.
 //
 // They are separate commands and not one "wsl" with sub-commands, because the
 // binary is a flat list of names everywhere else: one name, one help text, one
-// entry in the command list. A caller that knows "akmesh wsl-init" needs no
+// entry in the command list. A caller that knows "narwal wsl-init" needs no
 // second lookup to find out what else the group takes.
 package wslcmd
 
@@ -140,14 +140,14 @@ func Init(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if o.name == "" {
-		o.name = "akmesh"
+		o.name = "narwal"
 	}
 	if o.version == 1 {
 		fmt.Fprintf(stderr, "wsl-init: version 1 has no real kernel; boxes need 2\n")
 		return 2
 	}
 	if o.user == "" {
-		o.user = "akmesh"
+		o.user = "narwal"
 	}
 	if ok, err := wsl.Registered(o.name); err != nil {
 		fmt.Fprintf(stderr, "wsl-init: %v\n", err)
@@ -164,7 +164,7 @@ func Init(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "wsl-init: %v\n", err)
 			return 1
 		}
-		tar = filepath.Join(filepath.Dir(exe), "akmesh-wsl.tar")
+		tar = filepath.Join(filepath.Dir(exe), "narwal-wsl.tar")
 	}
 	if _, err := os.Stat(tar); err != nil {
 		fmt.Fprintf(stderr, "wsl-init: no rootfs tar: %v\nname one with --tar\n", err)
@@ -195,7 +195,7 @@ func Init(args []string, stdout, stderr io.Writer) int {
 	}
 
 	fmt.Fprintf(stdout, "wsl-init: writing /etc/wsl.conf\n")
-	confArgs := []string{"/bin/akmesh", "wslconf", "--user", o.user}
+	confArgs := []string{"/bin/narwal", "wslconf", "--user", o.user}
 	if o.hostname != "" {
 		confArgs = append(confArgs, "--hostname", o.hostname)
 	}
@@ -209,7 +209,7 @@ func Init(args []string, stdout, stderr io.Writer) int {
 		confArgs = append(confArgs, "--systemd")
 	}
 	if code := wsl.Run(o.name, "root", confArgs, nil, stdout, stderr); code != 0 {
-		fmt.Fprintf(stderr, "wsl-init: akmesh wslconf in the distribution ended with %d\n", code)
+		fmt.Fprintf(stderr, "wsl-init: narwal wslconf in the distribution ended with %d\n", code)
 		return code
 	}
 	// wsl.conf is read when the distribution starts, and the wslconf command
@@ -229,7 +229,7 @@ Windows, that file wants:
 [wsl2]
 localhostForwarding=true
 
-akmesh changes no file there. Windows reaches %s with: wsl -d %s
+narwal changes no file there. Windows reaches %s with: wsl -d %s
 `, o.name, o.name, o.name)
 	return 0
 }
@@ -272,7 +272,7 @@ func Default(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	name := o.name
-	// A bare name is the usual spelling: "akmesh wsl-default akmesh".
+	// A bare name is the usual spelling: "narwal wsl-default narwal".
 	if name == "" && len(o.rest) > 0 {
 		name = o.rest[0]
 	}
@@ -307,7 +307,7 @@ func Delete(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if o.name == "" {
-		o.name = "akmesh"
+		o.name = "narwal"
 	}
 	ok, err := wsl.Registered(o.name)
 	if err != nil {
@@ -334,7 +334,7 @@ func Delete(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// Conf writes /etc/wsl.conf inside the running distribution. `akmesh wsl-init`
+// Conf writes /etc/wsl.conf inside the running distribution. `narwal wsl-init`
 // calls it there as root; typed by hand it also works.
 func Conf(args []string, stdout, stderr io.Writer) int {
 	var o options
@@ -365,31 +365,31 @@ func Conf(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-const initUsage = `usage: akmesh wsl-init [--name akmesh] [--dir DIR] [--tar FILE]
-                       [--user akmesh] [--hostname NAME] [--version 2]
+const initUsage = `usage: narwal wsl-init [--name narwal] [--dir DIR] [--tar FILE]
+                       [--user narwal] [--hostname NAME] [--version 2]
                        [--no-interop] [--no-automount] [--systemd]
   Registers a WSL distribution from a rootfs tar and writes its /etc/wsl.conf.
-  --tar   the rootfs, default akmesh-wsl.tar next to the binary
+  --tar   the rootfs, default narwal-wsl.tar next to the binary
   --dir   where Windows keeps the disk, default %LOCALAPPDATA%\wsl\<name>
   --version  2 only: version 1 has no real kernel, boxes cannot run there
   This creates state on the Windows host (a registry entry and a VHD). Nothing
-  else in akmesh ever does that.
+  else in narwal ever does that.
 `
 
-const listUsage = `usage: akmesh wsl-list
+const listUsage = `usage: narwal wsl-list
   Prints the registered distributions: name, state, version. A star marks the
   one a bare "wsl" starts.
 `
 
-const defaultUsage = `usage: akmesh wsl-default [NAME]
+const defaultUsage = `usage: narwal wsl-default [NAME]
   Makes NAME the distribution a bare "wsl" starts.
 `
 
-const deleteUsage = `usage: akmesh wsl-delete [--name akmesh] [--yes]
+const deleteUsage = `usage: narwal wsl-delete [--name narwal] [--yes]
   Unregisters the distribution and deletes its disk. Without --yes it asks.
 `
 
-const confUsage = `usage: akmesh wslconf [--path FILE] [--user NAME] [--hostname NAME]
+const confUsage = `usage: narwal wslconf [--path FILE] [--user NAME] [--hostname NAME]
                        [--no-interop] [--no-automount] [--systemd]
   Writes /etc/wsl.conf inside a running distribution. wsl-init calls this in the
   new distribution; it is not meant to be used from outside.

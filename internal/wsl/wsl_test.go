@@ -11,7 +11,7 @@ import (
 func TestParseList(t *testing.T) {
 	text := "  NAME            STATE           VERSION\r\n" +
 		"* Ubuntu-24.04    Running         2\r\n" +
-		"  akmesh          Stopped         2\r\n"
+		"  narwal          Stopped         2\r\n"
 	ds := parseList(text)
 	if len(ds) != 2 {
 		t.Fatalf("%d distributions, want 2 (%+v)", len(ds), ds)
@@ -19,7 +19,7 @@ func TestParseList(t *testing.T) {
 	if ds[0].Name != "Ubuntu-24.04" || !ds[0].Default || ds[0].Version != 2 || ds[0].State != "Running" {
 		t.Fatalf("first: %+v", ds[0])
 	}
-	if ds[1].Name != "akmesh" || ds[1].Default || ds[1].State != "Stopped" {
+	if ds[1].Name != "narwal" || ds[1].Default || ds[1].State != "Stopped" {
 		t.Fatalf("second: %+v", ds[1])
 	}
 }
@@ -27,11 +27,11 @@ func TestParseList(t *testing.T) {
 // TestDecodeUTF16: wsl.exe writes UTF-16LE, so every letter arrives with a NUL
 // next to it; a parser that reads the bytes as text sees "a\0k\0m\0...".
 func TestDecodeUTF16(t *testing.T) {
-	raw := []byte{'a', 0, 'k', 0, 'm', 0, 'e', 0, 's', 0, 'h', 0}
-	if got := decode(raw); got != "akmesh" {
-		t.Fatalf("decode = %q, want akmesh", got)
+	raw := []byte{'n', 0, 'a', 0, 'r', 0, 'w', 0, 'a', 0, 'l', 0}
+	if got := decode(raw); got != "narwal" {
+		t.Fatalf("decode = %q, want narwal", got)
 	}
-	if got := decode([]byte("akmesh")); got != "akmesh" {
+	if got := decode([]byte("narwal")); got != "narwal" {
 		t.Fatalf("plain text changed: %q", got)
 	}
 }
@@ -45,7 +45,7 @@ func writeStub(t *testing.T) (calls string) {
 	script := "#!/bin/sh\n" +
 		"echo \"$@\" >> " + calls + "\n" +
 		"case \"$1\" in\n" +
-		"-l) if [ \"$2\" = \"-v\" ]; then printf '  NAME  STATE  VERSION\\n* akmesh  Stopped  2\\n'; else printf 'akmesh\\n'; fi;;\n" +
+		"-l) if [ \"$2\" = \"-v\" ]; then printf '  NAME  STATE  VERSION\\n* narwal  Stopped  2\\n'; else printf 'narwal\\n'; fi;;\n" +
 		"esac\n"
 	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -65,16 +65,16 @@ func readCalls(t *testing.T, path string) string {
 
 func TestResolvePrefersTheNamed(t *testing.T) {
 	writeStub(t)
-	got, err := Resolve("akmesh")
-	if err != nil || got != "akmesh" {
-		t.Fatalf("Resolve(akmesh) = %q, %v", got, err)
+	got, err := Resolve("narwal")
+	if err != nil || got != "narwal" {
+		t.Fatalf("Resolve(narwal) = %q, %v", got, err)
 	}
 }
 
 func TestResolveWithoutNameTakesAkmesh(t *testing.T) {
 	writeStub(t)
 	got, err := Resolve("")
-	if err != nil || got != "akmesh" {
+	if err != nil || got != "narwal" {
 		t.Fatalf("Resolve(\"\") = %q, %v", got, err)
 	}
 }
@@ -86,7 +86,7 @@ func TestResolveNamesWhatIsThere(t *testing.T) {
 	if err == nil {
 		t.Fatal("an unknown distribution must fail")
 	}
-	if !strings.Contains(err.Error(), "akmesh") {
+	if !strings.Contains(err.Error(), "narwal") {
 		t.Fatalf("the error does not list the registered names: %v", err)
 	}
 }
@@ -105,11 +105,11 @@ func TestAvailableOnThisHost(t *testing.T) {
 func TestRunPassesThrough(t *testing.T) {
 	calls := writeStub(t)
 	var out, errb bytes.Buffer
-	if code := Run("akmesh", "root", []string{"/bin/akmesh", "narwal", "ps"}, nil, &out, &errb); code != 0 {
+	if code := Run("narwal", "root", []string{"/bin/narwal", "narwal", "ps"}, nil, &out, &errb); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errb.String())
 	}
 	logged := readCalls(t, calls)
-	if !strings.Contains(logged, "-d akmesh -u root -- /bin/akmesh narwal ps") {
+	if !strings.Contains(logged, "-d narwal -u root -- /bin/narwal narwal ps") {
 		t.Fatalf("call: %q", logged)
 	}
 }

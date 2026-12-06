@@ -43,7 +43,7 @@ func readCalls(t *testing.T, path string) string {
 func TestInitImportsThenWritesConf(t *testing.T) {
 	calls := stub(t, "Ubuntu-24.04")
 	dir := t.TempDir()
-	tar := filepath.Join(dir, "akmesh-wsl.tar")
+	tar := filepath.Join(dir, "narwal-wsl.tar")
 	if err := os.WriteFile(tar, []byte("rootfs"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -55,9 +55,9 @@ func TestInitImportsThenWritesConf(t *testing.T) {
 		t.Fatalf("exit %d, stderr %q", code, errb.String())
 	}
 	logged := readCalls(t, calls)
-	importAt := strings.Index(logged, "--import akmesh")
-	confAt := strings.Index(logged, "-d akmesh -u root -- /bin/akmesh wslconf --user akmesh --hostname akbox")
-	termAt := strings.Index(logged, "--terminate akmesh")
+	importAt := strings.Index(logged, "--import narwal")
+	confAt := strings.Index(logged, "-d narwal -u root -- /bin/narwal wslconf --user narwal --hostname akbox")
+	termAt := strings.Index(logged, "--terminate narwal")
 	if importAt < 0 || confAt < 0 || termAt < 0 {
 		t.Fatalf("a step is missing: %q", logged)
 	}
@@ -72,7 +72,7 @@ func TestInitImportsThenWritesConf(t *testing.T) {
 // TestInitRefusesAnExistingName: overwriting a distribution silently would
 // destroy whatever is in it.
 func TestInitRefusesAnExistingName(t *testing.T) {
-	stub(t, "akmesh")
+	stub(t, "narwal")
 	tar := filepath.Join(t.TempDir(), "x.tar")
 	if err := os.WriteFile(tar, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -100,7 +100,7 @@ func TestInitRefusesVersion1(t *testing.T) {
 // TestDeleteAsksFirst: --unregister deletes the disk, so a plain invocation must
 // not do it by accident.
 func TestDeleteAsksFirst(t *testing.T) {
-	calls := stub(t, "akmesh")
+	calls := stub(t, "narwal")
 	var out, errb bytes.Buffer
 	if code := Delete(nil, strings.NewReader("n\n"), &out, &errb); code != 1 {
 		t.Fatalf("exit %d, want 1 for a refused question", code)
@@ -111,23 +111,23 @@ func TestDeleteAsksFirst(t *testing.T) {
 }
 
 func TestDeleteWithYesRemovesIt(t *testing.T) {
-	calls := stub(t, "akmesh")
+	calls := stub(t, "narwal")
 	var out, errb bytes.Buffer
 	if code := Delete([]string{"--yes"}, strings.NewReader(""), &out, &errb); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errb.String())
 	}
-	if !strings.Contains(readCalls(t, calls), "--unregister akmesh") {
+	if !strings.Contains(readCalls(t, calls), "--unregister narwal") {
 		t.Fatalf("no unregister call: %q", readCalls(t, calls))
 	}
 }
 
 func TestListPrintsTheTable(t *testing.T) {
-	stub(t, "akmesh")
+	stub(t, "narwal")
 	var out, errb bytes.Buffer
 	if code := List(nil, &out, &errb); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errb.String())
 	}
-	if !strings.Contains(out.String(), "akmesh") {
+	if !strings.Contains(out.String(), "narwal") {
 		t.Fatalf("the distribution is missing: %q", out.String())
 	}
 }
@@ -135,7 +135,7 @@ func TestListPrintsTheTable(t *testing.T) {
 // TestDefaultNeedsARegisteredName: a typo must not set Windows' default to
 // something that does not exist.
 func TestDefaultNeedsARegisteredName(t *testing.T) {
-	calls := stub(t, "akmesh")
+	calls := stub(t, "narwal")
 	var out, errb bytes.Buffer
 	if code := Default([]string{"golan"}, &out, &errb); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
@@ -148,7 +148,7 @@ func TestDefaultNeedsARegisteredName(t *testing.T) {
 func TestConfWritesTheFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "wsl.conf")
 	var out, errb bytes.Buffer
-	if code := Conf([]string{"--path", path, "--user", "akmesh", "--no-automount", "--systemd"}, &out, &errb); code != 0 {
+	if code := Conf([]string{"--path", path, "--user", "narwal", "--no-automount", "--systemd"}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errb.String())
 	}
 	data, err := os.ReadFile(path)
@@ -156,7 +156,7 @@ func TestConfWritesTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	for _, want := range []string{"[user]\ndefault=akmesh", "[automount]\nenabled=false", "[boot]\nsystemd=true"} {
+	for _, want := range []string{"[user]\ndefault=narwal", "[automount]\nenabled=false", "[boot]\nsystemd=true"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("%q missing in %q", want, text)
 		}

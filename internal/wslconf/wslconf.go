@@ -1,6 +1,6 @@
 // Package wslconf writes /etc/wsl.conf inside a distribution. It is a command of
-// its own because WSL reads the file from the running distribution: akmesh.exe
-// on Windows cannot write it, so `akmesh wsl install` calls `akmesh wslconf`
+// its own because WSL reads the file from the running distribution: narwal.exe
+// on Windows cannot write it, so `narwal wsl-init` calls `narwal wslconf`
 // there as root.
 package wslconf
 
@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// Options are the switches of `akmesh wsl install` that end up in wsl.conf.
+// Options are the switches of `narwal wsl-init` that end up in wsl.conf.
 type Options struct {
 	User      string
 	Hostname  string
@@ -27,7 +27,7 @@ const DefaultPath = "/etc/wsl.conf"
 // what is true and nothing else.
 func Text(o Options) string {
 	var b strings.Builder
-	b.WriteString("# Written by akmesh wslconf; WSL reads this at distribution start.\n")
+	b.WriteString("# Written by narwal wslconf; WSL reads this at distribution start.\n")
 	if o.User != "" || o.Hostname != "" {
 		b.WriteString("[user]\n")
 		if o.User != "" {

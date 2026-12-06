@@ -36,7 +36,7 @@ func interactive(stdin *os.File) bool {
 	return st.Mode()&os.ModeCharDevice != 0
 }
 
-// Run hands `narwal <args>` to /bin/akmesh in the distribution and returns the
+// Run hands `narwal <args>` to /bin/narwal in the distribution and returns the
 // exit code the Linux side ended with.
 func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int {
 	if code, refused := refuseInteractive(cmd, args, stderr); refused {
@@ -54,7 +54,7 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 	if code := ensureAkmesh(cmd, distro, stderr); code != 0 {
 		return code
 	}
-	argv := []string{"/bin/akmesh", cmd}
+	argv := []string{"/bin/narwal", cmd}
 	for _, a := range args {
 		argv = append(argv, translate(a, distro))
 	}
@@ -79,7 +79,7 @@ func distroNameHint() string {
 	if name := os.Getenv(DistroEnv); name != "" {
 		return name
 	}
-	return "akmesh"
+	return "narwal"
 }
 
 // pickDistro resolves the distribution, and offers to create one when there is
@@ -92,7 +92,7 @@ func pickDistro(cmd string, args []string, stdin, stdout, stderr *os.File) (stri
 	}
 	fmt.Fprintf(stderr, "%s: %v\n", cmd, err)
 	if !interactive(stdin) {
-		fmt.Fprintf(stderr, "%s: create one with: akmesh wsl-init\n", cmd)
+		fmt.Fprintf(stderr, "%s: create one with: narwal wsl-init\n", cmd)
 		fmt.Fprintf(stderr, "%s: or name an existing one in %s\n", cmd, DistroEnv)
 		return "", 1
 	}
@@ -123,9 +123,9 @@ func pickDistro(cmd string, args []string, stdin, stdout, stderr *os.File) (stri
 // ensureAkmesh checks that the distribution carries the Linux side of this binary.
 // Without it there is nothing to hand the call to, whatever else is installed.
 func ensureAkmesh(cmd, distro string, stderr *os.File) int {
-	if code := wsl.Run(distro, "root", []string{"test", "-x", "/bin/akmesh"}, nil, os.Stdout, stderr); code != 0 {
-		fmt.Fprintf(stderr, "%s: %s has no /bin/akmesh; it is not the akmesh distribution\n", cmd, distro)
-		fmt.Fprintf(stderr, "%s: create one with akmesh wsl-init, or rebuild the image with scripts/make-wsl-image.sh\n", cmd)
+	if code := wsl.Run(distro, "root", []string{"test", "-x", "/bin/narwal"}, nil, os.Stdout, stderr); code != 0 {
+		fmt.Fprintf(stderr, "%s: %s has no /bin/narwal; it is not the narwal distribution\n", cmd, distro)
+		fmt.Fprintf(stderr, "%s: create one with narwal wsl-init, or rebuild the image with scripts/make-wsl-image.sh\n", cmd)
 		return 1
 	}
 	return 0
