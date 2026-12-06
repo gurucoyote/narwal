@@ -267,16 +267,23 @@ func pull(imageRef string, stderr *os.File) (string, error) {
 			return dir, nil
 		}
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	// Unpack into a staging directory and swap it in at the end: a refresh that
+	// breaks halfway used to delete the image it was replacing, and the box
+	// that ran from it was gone with it.
+	stage := dir + ".incoming"
+	if err := os.RemoveAll(stage); err != nil {
 		return "", err
 	}
-	rootfs := filepath.Join(dir, "rootfs")
+	if err := os.MkdirAll(stage, 0o755); err != nil {
+		return "", err
+	}
+	rootfs := filepath.Join(stage, "rootfs")
 	if err := os.MkdirAll(rootfs, 0o755); err != nil {
 		return "", err
 	}
 
 	// The config blob carries the defaults the box runs with.
-	cfgTmp := filepath.Join(dir, "config.json")
+	cfgTmp := filepath.Join(stage, "config.json")
 	if err := g.fetchBlob(m.Config.Digest, cfgTmp); err != nil {
 		return "", err
 	}
@@ -286,17 +293,17 @@ func pull(imageRef string, stderr *os.File) (string, error) {
 	}
 	// The reference as typed, so "images" can name Repository and Tag again
 	// instead of tearing the store key apart.
-	if err := os.WriteFile(filepath.Join(dir, "ref"), []byte(imageRef+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(stage, "ref"), []byte(imageRef+"\n"), 0o644); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "image.json"), mustRead(cfgTmp), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(stage, "image.json"), mustRead(cfgTmp), 0o644); err != nil {
 		return "", err
 	}
 	os.Remove(cfgTmp)
 
 	for i, layer := range m.Layers {
 		fmt.Fprintf(stderr, "narwal: layer %d/%d %s\n", i+1, len(m.Layers), shortDigest(layer.Digest))
-		tmp := filepath.Join(dir, fmt.Sprintf("layer-%d.tar", i))
+		tmp := filepath.Join(stage, fmt.Sprintf("layer-%d.tar", i))
 		if err := g.fetchBlob(layer.Digest, tmp); err != nil {
 			return "", err
 		}
@@ -306,11 +313,37 @@ func pull(imageRef string, stderr *os.File) (string, error) {
 		}
 		os.Remove(tmp)
 	}
-	if err := os.WriteFile(marker, []byte(digest+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(stage, "manifest-digest"), []byte(digest+"\n"), 0o644); err != nil {
+		return "", err
+	}
+	if err := swapIn(stage, dir); err != nil {
+		os.RemoveAll(stage)
 		return "", err
 	}
 	fmt.Fprintf(stderr, "narwal: %s unpacked\n", r.key())
 	return dir, nil
+}
+
+// swapIn puts the finished staging directory in place of the old image. The old
+// one is moved aside first, so a failure between the two renames still leaves a
+// complete image behind: at worst the old one, never half of the new.
+func swapIn(stage, dir string) error {
+	if _, err := os.Stat(dir); err != nil {
+		return os.Rename(stage, dir)
+	}
+	old := dir + ".old"
+	if err := os.RemoveAll(old); err != nil {
+		return err
+	}
+	if err := os.Rename(dir, old); err != nil {
+		return err
+	}
+	if err := os.Rename(stage, dir); err != nil {
+		// Put the old image back; the caller cleans up the staging directory.
+		os.Rename(old, dir)
+		return err
+	}
+	return os.RemoveAll(old)
 }
 
 func mustRead(path string) []byte {

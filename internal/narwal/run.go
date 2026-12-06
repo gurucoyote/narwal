@@ -236,8 +236,18 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		return 2
 	}
 	if _, err := os.Stat(boxDir(name)); err == nil {
-		fmt.Fprintf(stderr, "narwal run: a box named %q exists already\n", name)
-		return 1
+		// A directory without status.json is a leftover from a run that failed
+		// before the box existed. It used to block the name for good: run said
+		// "exists already" and rm refused to touch it.
+		if _, err := readBoxState(boxDir(name)); err != nil {
+			if err := os.RemoveAll(boxDir(name)); err != nil {
+				fmt.Fprintf(stderr, "narwal run: leftover box directory %s: %v\n", boxDir(name), err)
+				return 1
+			}
+		} else {
+			fmt.Fprintf(stderr, "narwal run: a box named %q exists already\n", name)
+			return 1
+		}
 	}
 	dir := boxDir(name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {

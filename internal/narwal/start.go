@@ -28,6 +28,17 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 		return 1
 	}
 	defer logFile.Close()
+	// A failed start must not take an existing box with it: start and restart
+	// used to remove a box they had just failed to revive.
+	preexisting := false
+	if _, err := os.Stat(filepath.Join(dir, "status.json")); err == nil {
+		preexisting = true
+	}
+	cleanup := func() {
+		if !preexisting {
+			os.RemoveAll(dir)
+		}
+	}
 
 	// The user is resolved against the image here, before the namespace exists:
 	// the ids have to be part of the mapping, and the mapping cannot grow later.
@@ -36,13 +47,13 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 		ids, err := resolveUser(spec.Rootfs, spec.User)
 		if err != nil {
 			fmt.Fprintf(stderr, "narwal: %v\n", err)
-			os.RemoveAll(dir)
+			cleanup()
 			return 125
 		}
 		spec.UID, spec.GID, spec.Groups = ids.UID, ids.GID, ids.Groups
 		if err := writeSpec(dir, spec); err != nil {
 			fmt.Fprintf(stderr, "narwal: %v\n", err)
-			os.RemoveAll(dir)
+			cleanup()
 			return 125
 		}
 	}
@@ -102,13 +113,13 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 	if netMode == "pasta" {
 		if err := writePastaResolv(dir); err != nil {
 			fmt.Fprintf(stderr, "narwal: %v\n", err)
-			os.RemoveAll(dir)
+			cleanup()
 			return 1
 		}
 	}
 	if err := child.Start(); err != nil {
 		fmt.Fprintf(stderr, "narwal: %v\n", err)
-		os.RemoveAll(dir)
+		cleanup()
 		return 1
 	}
 
@@ -153,7 +164,7 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 				fmt.Fprintf(stderr, "narwal: %v\n", err)
 				child.Process.Kill()
 				child.Wait()
-				os.RemoveAll(dir)
+				cleanup()
 				return 1
 			}
 		}
@@ -181,7 +192,7 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 	code := exitCode(err)
 	releaseBoxNet(dir, name)
 	if autoRM {
-		os.RemoveAll(dir)
+		cleanup()
 	} else {
 		state.ExitCode, state.Exited = code, true
 		writeBoxState(dir, state)

@@ -1040,6 +1040,9 @@ func doAdd(args, ctxDir, rootfs string, stages map[string]*stage, ig *ignoreList
 			if err != nil {
 				return nil, err
 			}
+			// The download is a build temporary; the old code left every
+			// build/add-* file behind.
+			defer os.Remove(tmp)
 			local = []string{tmp}
 		} else {
 			matches, err := filepath.Glob(filepath.Join(ctxDir, src))

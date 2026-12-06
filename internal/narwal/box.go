@@ -190,6 +190,18 @@ func runStop(args []string, stdout, stderr *os.File, remove bool) int {
 	dir := boxDir(name)
 	st, err := readBoxState(dir)
 	if err != nil {
+		// A leftover directory has no state and no box; rm is exactly the
+		// command meant to take it away, so it must not refuse.
+		if remove {
+			if _, statErr := os.Stat(dir); statErr == nil {
+				if err := os.RemoveAll(dir); err != nil {
+					fmt.Fprintf(stderr, "narwal rm: %v\n", err)
+					return 1
+				}
+				fmt.Fprintf(stdout, "Removed %s (it had no state left)\n", name)
+				return 0
+			}
+		}
 		fmt.Fprintf(stderr, "narwal: no box named %q\n", name)
 		return 1
 	}
