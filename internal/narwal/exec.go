@@ -29,11 +29,17 @@ type execSpec struct {
 	Argv []string `json:"argv"`
 	Env  []string `json:"env"`
 	Cwd  string   `json:"cwd"`
+	// The ids the box runs as: a command inside a box must not be root just
+	// because the caller on the host is.
+	UID    uint32   `json:"uid,omitempty"`
+	GID    uint32   `json:"gid,omitempty"`
+	Groups []uint32 `json:"groups,omitempty"`
 }
 
 func runExec(args []string, stdin, stdout, stderr *os.File) int {
 	interactive := false
 	var envs []string
+	userFlag := ""
 	i := 0
 	for ; i < len(args); i++ {
 		a := args[i]
@@ -49,6 +55,15 @@ func runExec(args []string, stdin, stdout, stderr *os.File) int {
 			envs = append(envs, args[i])
 		case strings.HasPrefix(a, "--env="):
 			envs = append(envs, strings.TrimPrefix(a, "--env="))
+		case a == "-u" || a == "--user":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "narwal exec: -u needs a value")
+				return 2
+			}
+			i++
+			userFlag = args[i]
+		case strings.HasPrefix(a, "--user="):
+			userFlag = strings.TrimPrefix(a, "--user=")
 		case a == "--":
 			i++
 			goto rest
@@ -94,7 +109,19 @@ rest:
 		cwd = "/"
 	}
 
-	b, err := json.Marshal(execSpec{PID: st.PID, Argv: argv, Env: env, Cwd: cwd})
+	// The box runs as its own user; exec takes the same ids unless -u says
+	// otherwise, and -u is resolved against the image like run does it.
+	ids := userIDs{UID: spec.UID, GID: spec.GID, Groups: spec.Groups}
+	if userFlag != "" {
+		ids, err = resolveUser(spec.Rootfs, userFlag)
+		if err != nil {
+			fmt.Fprintf(stderr, "narwal exec: %v\n", err)
+			return 125
+		}
+	}
+
+	b, err := json.Marshal(execSpec{PID: st.PID, Argv: argv, Env: env, Cwd: cwd,
+		UID: ids.UID, GID: ids.GID, Groups: ids.Groups})
 	if err != nil {
 		fmt.Fprintf(stderr, "narwal exec: %v\n", err)
 		return 1
@@ -162,7 +189,10 @@ func initExec(args []string, stderr *os.File) int {
 		return 2
 	}
 
-	if nsenter, err := exec.LookPath("nsenter"); err == nil {
+	// nsenter cannot enter a user namespace, so a box that runs as a named user
+	// takes the fallback path: only there can the ids be applied before the
+	// program starts.
+	if nsenter, err := exec.LookPath("nsenter"); err == nil && spec.UID == 0 && spec.GID == 0 {
 		argv := append([]string{nsenter,
 			"-t", strconv.Itoa(spec.PID),
 			"-m", "-u", "-i", "-p", "-n", "-w" + spec.Cwd, "--"}, spec.Argv...)
@@ -228,6 +258,13 @@ func fallbackExec(spec execSpec, stderr *os.File) int {
 	cmd.Dir = cwd
 	cmd.Env = spec.Env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if spec.UID != 0 || spec.GID != 0 {
+		// The child drops the ids itself; doing it with setuid here would also
+		// take the capability to wait for it, and the forward of signals.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{
+			Uid: spec.UID, Gid: spec.GID, Groups: spec.Groups,
+		}}
+	}
 
 	// nsenter forwards signals; the child has to get them too, or Ctrl-C in an
 	// interactive exec only kills the helper.

@@ -646,3 +646,18 @@ und `ip -o link show`.
   laeuft gibt es die Schnittstelle `nv...`, nach ihrem Ende zaehlt
   `ip -o link show` 0 davon. Liegen bleibt also die Adresse und die Zeile in der
   hosts-Datei des Netzes, nicht die Schnittstelle.
+
+## narwal: exec in einer Box, die als Nutzer laeuft (06.12.2026)
+
+Boxen `ub` (`run -d --name ub -u 1000 alpine sleep 120`) und `rb` (ohne -u),
+`nsenter` liegt unter /usr/bin/nsenter, `NARWAL_ROOT` wie oben, als root.
+
+- Alter Stand (Binary von HEAD): `narwal exec ub id -u` -> `0`, also root in einer
+  Box, die als 1000 gestartet wurde.
+- Neuer Stand: `narwal exec ub id -u` -> `1000`; `narwal exec ub sh -c 'touch /etc/x'`
+  -> `touch: /etc/x: Permission denied`; `narwal exec rb id -u` -> `0`;
+  `narwal exec -u 1000 rb id -u` -> `1000`;
+  `narwal exec -u app rb true` -> `user "app" is not in the image's /etc/passwd; ...`.
+- Fuer Boxen mit Nutzer wird nsenter nicht mehr benutzt: nsenter kann den
+  User-Namespace nicht betreten, die ids werden im Fallback-Pfad per Credential
+  am Kindprozess gesetzt.
