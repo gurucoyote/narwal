@@ -482,7 +482,7 @@ func imageForBuild(name string, stderr *os.File) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir := imageDir(r.key())
+	dir := imageDirResolved(r.key())
 	if fileExists(filepath.Join(dir, "image.json")) {
 		return dir, nil
 	}
@@ -1284,7 +1284,18 @@ func runRmi(args []string, stdout, stderr *os.File) int {
 	for _, name := range args {
 		dir := ""
 		if r, err := parseRef(name); err == nil {
-			if d := imageDir(r.key()); fileExists(filepath.Join(d, "image.json")) {
+			d := imageDir(r.key())
+			// A tag written by "narwal tag" is a directory of its own that only
+			// points at the data: removing the tag must not remove the image.
+			if fileExists(filepath.Join(d, "alias")) {
+				if err := os.RemoveAll(d); err != nil {
+					fmt.Fprintf(stderr, "narwal rmi: %v\n", err)
+					return 1
+				}
+				fmt.Fprintln(stdout, name)
+				continue
+			}
+			if fileExists(filepath.Join(d, "image.json")) {
 				dir = d
 			}
 		}
@@ -1293,7 +1304,12 @@ func runRmi(args []string, stdout, stderr *os.File) int {
 			entries, _ := os.ReadDir(imagesDir())
 			for _, e := range entries {
 				if strings.HasPrefix(e.Name(), name) || strings.HasPrefix(strings.TrimPrefix(e.Name(), "docker_io_library_"), name) {
-					dir = filepath.Join(imagesDir(), e.Name())
+					p := filepath.Join(imagesDir(), e.Name())
+					if fileExists(filepath.Join(p, "alias")) {
+						os.RemoveAll(p)
+						continue
+					}
+					dir = p
 					break
 				}
 			}
@@ -1307,6 +1323,8 @@ func runRmi(args []string, stdout, stderr *os.File) int {
 			fmt.Fprintf(stderr, "narwal rmi: image %q is used by box %q; remove the box first\n", name, box)
 			return 1
 		}
+		// Tags that point at this image would be left dangling.
+		removeAliasesOf(dir)
 		if err := os.RemoveAll(dir); err != nil {
 			fmt.Fprintf(stderr, "narwal rmi: %v\n", err)
 			return 1
@@ -1314,6 +1332,29 @@ func runRmi(args []string, stdout, stderr *os.File) int {
 		fmt.Fprintln(stdout, name)
 	}
 	return 0
+}
+
+// removeAliasesOf deletes the tag directories that point at dir, so that no
+// "narwal images" entry keeps naming an image that is gone.
+func removeAliasesOf(dir string) {
+	entries, err := os.ReadDir(imagesDir())
+	if err != nil {
+		return
+	}
+	base := filepath.Base(dir)
+	for _, e := range entries {
+		p := filepath.Join(imagesDir(), e.Name())
+		if p == dir {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(p, "alias"))
+		if err != nil {
+			continue
+		}
+		if strings.TrimSpace(string(b)) == base {
+			os.RemoveAll(p)
+		}
+	}
 }
 
 // imageInUse reports whether any box in the store was started from this image.

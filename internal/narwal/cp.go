@@ -138,7 +138,7 @@ func resolveSide(name, inside string, forWrite bool) (string, bool, error) {
 		if st.Image != "" {
 			r, err := parseRef(st.Image)
 			if err == nil {
-				if rd := filepath.Join(imageDir(r.key()), "rootfs"); dirExists(rd) {
+				if rd := filepath.Join(imageDirResolved(r.key()), "rootfs"); dirExists(rd) {
 					return rd, false, nil
 				}
 			}
@@ -149,7 +149,7 @@ func resolveSide(name, inside string, forWrite bool) (string, bool, error) {
 	if err != nil {
 		return "", false, fmt.Errorf("%s: no such box or image", name)
 	}
-	rd := filepath.Join(imageDir(r.key()), "rootfs")
+	rd := filepath.Join(imageDirResolved(r.key()), "rootfs")
 	if !dirExists(rd) {
 		return "", false, fmt.Errorf("%s: no such box or image", name)
 	}
