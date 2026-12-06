@@ -173,6 +173,3 @@ const (
 	pastaBoxAddr = "10.0.2.15"
 	pastaGateway = "10.0.2.2"
 )
-
-// pastaWanted reports the flag in one place, so run and start agree.
-func pastaWanted(netMode string) bool { return netMode == "pasta" }

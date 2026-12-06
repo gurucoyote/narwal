@@ -7,15 +7,14 @@
 // directory that holds its specification and its log; when the process tree is
 // gone the box is gone.
 //
-// Scope, deliberately: images, bind mounts, network none or host, several boxes
-// at once. No compose, no Docker API, no build. Those are stage 2 and they are
-// what makes the difference between this and kiri.
+// Scope, deliberately: images, bind mounts, network none, host or a boxnet
+// bridge, several boxes at once, and compose files in compose.go. No Docker
+// API, no build daemon.
 package narwal
 
 import (
 	"fmt"
 	"os"
-	"sort"
 	"strings"
 )
 
@@ -192,13 +191,4 @@ func flagValue(args []string, i *int, name, short string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
 }

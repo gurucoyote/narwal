@@ -109,14 +109,6 @@ func (r ref) endpoint() string {
 	return r.Registry
 }
 
-// authService is the service name a token request has to carry.
-func (r ref) authService() string {
-	if r.Registry == "docker.io" || r.Registry == "index.docker.io" {
-		return "registry.docker.io"
-	}
-	return r.Registry
-}
-
 // imageConfig is the part of an image's config blob this tool uses.
 type imageConfig struct {
 	Architecture string `json:"architecture"`

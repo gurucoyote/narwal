@@ -85,9 +85,7 @@ rest:
 
 	spec, _ := readSpecOf(dir)
 	env := spec.Env
-	for _, kv := range envs {
-		env = append(env, kv)
-	}
+	env = append(env, envs...)
 	if len(env) == 0 {
 		env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
 	}
