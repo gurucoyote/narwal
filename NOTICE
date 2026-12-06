@@ -1,0 +1,61 @@
+narwal links third-party code. This file records whose it is and under which
+licence it is distributed, so that a binary leaving the house carries the
+notices it must carry.
+
+The full licence texts are in the module cache after a build
+($GOPATH/pkg/mod/...) and in the repositories named below. What follows is the
+notice, not a replacement for the text.
+
+Only modules that end up in the binary are listed. That set is what
+
+    go list -deps -f '{{if .Module}}{{.Module.Path}}@{{.Module.Version}}{{end}}' ./cmd/narwal
+
+reports, not the module graph of go.mod (which also holds build-only modules).
+
+1. Go standard library and golang.org/x/sys
+   Licence: BSD-3-Clause
+   Used as: everything underneath, and the raw syscalls for namespaces,
+            mount, pivot_root and overlayfs.
+   Copyright 2009 The Go Authors.
+
+2. gripgrep (the .dockerignore matcher)
+   Source:  git.site.quack-lab.dev/dave/gripgrep
+   Pinned:  v0.17.3
+   Licence: MIT, Copyright (c) 2026 Steve Yackey (yackey-labs)
+   Used as: the glob package behind .dockerignore, linked unmodified; no fork,
+            no patch. Nothing else of gripgrep is imported.
+
+   gripgrep is an independent Go implementation that ports algorithm designs,
+   semantics and test cases from ripgrep (https://github.com/BurntSushi/ripgrep),
+   authored by Andrew Gallant. ripgrep is dual-licensed UNLICENSE/MIT,
+   Copyright (c) 2015 Andrew Gallant. The module carries the full ripgrep
+   notice in its own LICENSE-THIRD-PARTY; the copyright lines are these.
+
+3. github.com/grafana/regexp
+   Source:  https://github.com/grafana/regexp
+   Pinned:  v0.0.0-20250905101755-5eb4f3acbf71 (indirect, through gripgrep)
+   Licence: BSD-3-Clause, Copyright 2009 The Go Authors
+   Used as: the regular expression engine underneath the glob matcher.
+
+4. vishvananda/netlink and vishvananda/netns (the box network)
+   Source:  https://github.com/vishvananda/netlink
+            https://github.com/vishvananda/netns
+   Pinned:  netlink v1.3.0, netns v0.0.4
+   Licence: Apache-2.0, Copyright (c) Vishvananda Ishaya
+   Used as: bridge, veth, address and netns handling of "narwal run --net" and
+            "narwal net"; imported unmodified.
+
+   Apache-2.0 asks for the licence text and for changes to be stated. There are
+   no changes here: the packages are used as published.
+
+5. gopkg.in/yaml.v3 (the compose file parser)
+   Source:  https://github.com/go-yaml/yaml
+   Pinned:  v3.0.1
+   Licence: MIT and Apache-2.0, Copyright (c) 2011-2019 Canonical Ltd; the MIT
+            part covers the files ported from libyaml, Copyright (c)
+            2006-2010 Kirill Simonov.
+   Used as: reading docker-compose.yml, unmodified.
+
+What a distributed binary has to carry: the notices above with their copyright
+lines, and the licence texts. That is why they live in the repository next to
+the code that uses them rather than in a tarball nobody reads.
