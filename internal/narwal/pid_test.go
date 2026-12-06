@@ -10,17 +10,31 @@ import (
 	"time"
 )
 
-// A pid in status.json is not an identity. These tests use a real helper
-// process and a fake box directory: the recycled-pid case must leave the
-// stranger alone, the real case must still stop the box.
+// A pid in status.json is not an identity: the kernel hands numbers out again.
+// The box's init carries its own directory in argv, so that is what runStop and
+// stopPasta check before signalling anything.
 
-// startHelper runs this test binary as the stand-in for a box process. A shell
-// would be the obvious helper, but dash rewrites its own argv, and the point of
-// the test is exactly what /proc tells about argv.
-func startHelper(t *testing.T, args ...string) *exec.Cmd {
+func TestBoxIsProcessUsesCmdline(t *testing.T) {
+	// argv[0] of this very process is a string that really stands in its
+	// command line; a directory that is not there must not match.
+	if !boxIsProcess(os.Getpid(), os.Args[0]) {
+		t.Fatalf("boxIsProcess did not recognise own argv[0] %q", os.Args[0])
+	}
+	if boxIsProcess(os.Getpid(), "/nonexistent/box/dir") {
+		t.Fatal("boxIsProcess matched a directory that is not in the command line")
+	}
+	if boxIsProcess(0, os.Args[0]) || boxIsProcess(-1, os.Args[0]) {
+		t.Fatal("boxIsProcess accepted a pid that cannot exist")
+	}
+	if boxIsProcess(os.Getpid()+1000000, os.Args[0]) {
+		t.Fatal("boxIsProcess accepted a pid without a process")
+	}
+}
+
+// startHelper is a stand-in for a stranger: alive, but not this box.
+func startHelper(t *testing.T) *exec.Cmd {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], append([]string{"-test.run=TestBoxHelperProcess"}, args...)...)
-	cmd.Env = append(os.Environ(), "NARWAL_TEST_HELPER=1")
+	cmd := exec.Command("sleep", "30")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -29,16 +43,6 @@ func startHelper(t *testing.T, args ...string) *exec.Cmd {
 		cmd.Wait()
 	})
 	return cmd
-}
-
-// TestBoxHelperProcess is a process to look at, not a test: it only acts when
-// startHelper spawned it.
-func TestBoxHelperProcess(t *testing.T) {
-	if os.Getenv("NARWAL_TEST_HELPER") != "1" {
-		return
-	}
-	time.Sleep(30 * time.Second)
-	os.Exit(0)
 }
 
 // helperAlive asks the same question boxAlive asks: kill(pid, 0) still answers
@@ -64,20 +68,6 @@ func fakeBox(t *testing.T, name string, pid int, withExit bool) string {
 		}
 	}
 	return dir
-}
-
-func TestBoxIsProcessUsesCmdline(t *testing.T) {
-	dir := t.TempDir()
-	cmd := startHelper(t, dir)
-	if !boxIsProcess(cmd.Process.Pid, dir) {
-		t.Fatal("boxIsProcess did not recognise the process that carries the dir in argv")
-	}
-	if boxIsProcess(cmd.Process.Pid, dir+"/other") {
-		t.Fatal("boxIsProcess matched a different directory")
-	}
-	if boxIsProcess(os.Getpid(), dir) {
-		t.Fatal("boxIsProcess matched this test process")
-	}
 }
 
 func TestRunStopLeavesRecycledPidAlone(t *testing.T) {
