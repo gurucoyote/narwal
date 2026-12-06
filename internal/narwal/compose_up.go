@@ -31,8 +31,9 @@ type composeRun struct {
 	project *composeProject
 	source  string // directory of the compose file, for build contexts
 	netName string
-	// whether the network was created by up and so may go away with down
-	ownsNetwork bool
+	// networks this up created itself, and may therefore remove again; an
+	// external: true network is never in here
+	owned []string
 }
 
 // composeMounts turns the volume list of a service into mount specs, with the
@@ -197,17 +198,45 @@ func runComposeUp(project *composeProject, source string, force, noBuild, orphan
 func (ctx *composeRun) ensureNetworks() error {
 	if names := ctx.networkNames(); len(names) > 0 {
 		for _, n := range names {
+			// An external network belongs to someone else: it has to exist
+			// already, and neither up nor down touches it.
+			if ctx.project.Networks[n].External {
+				// loadNetConfig invents a default for a missing file, so the
+				// question here is the file itself: does this network exist?
+				if _, err := os.Stat(netConfigPath(n)); err != nil {
+					return fmt.Errorf("network %q is external, but no network of that name is configured; create it with \"narwal network create %s\"", n, n)
+				}
+				continue
+			}
 			if err := netInit(n, "", false); err != nil {
 				return fmt.Errorf("network %q: %w (the bridge is built once as root by \"narwal net-init --net ...\")", n, err)
 			}
+			ctx.owned = append(ctx.owned, n)
 		}
 		ctx.netName = names[0]
-		ctx.ownsNetwork = true
 		return nil
 	}
 	// No network in the file: the default one, which narwal ships with.
 	ctx.netName = defaultNetName
 	return nil
+}
+
+// networkFor is the network one service runs in. A box has one veth, so a
+// service that names two networks is refused rather than quietly put into the
+// first one.
+func (ctx *composeRun) networkFor(service string) (string, error) {
+	nets := ctx.project.Services[service].Networks
+	switch len(nets) {
+	case 0:
+		if ctx.netName != "" {
+			return ctx.netName, nil
+		}
+		return defaultNetName, nil
+	case 1:
+		return nets[0], nil
+	default:
+		return "", fmt.Errorf("service %q names %d networks; a narwal box has one interface, so name at most one", service, len(nets))
+	}
 }
 
 func (ctx *composeRun) networkNames() []string {
@@ -320,14 +349,20 @@ func (ctx *composeRun) startService(name string, force, noBuild bool, stdout, st
 	// without one ("network: \"\" is not an address", measured 05.12.2026 on
 	// the first compose up). run does the same allocation, and this is where the
 	// request has to happen when the box is started through launch directly.
-	netIP, err := allocateOn(ctx.netName, boxName)
+	// The service runs in its own network, not in whichever one came first in
+	// the file (measured: web.networks: [b] landed in network a).
+	netName, err := ctx.networkFor(name)
+	if err != nil {
+		return "", err
+	}
+	netIP, err := allocateOn(netName, boxName)
 	if err != nil {
 		return "", err
 	}
 	os.MkdirAll(dir, 0o755)
 	spec := runSpec{
 		Rootfs: filepath.Join(imgDir, "rootfs"), BoxDir: dir, Argv: argv, Env: env, Cwd: cwd,
-		Hostname: host, Mounts: mounts, Net: "boxnet", NetName: ctx.netName, NetIP: netIP, Ports: ports,
+		Hostname: host, Mounts: mounts, Net: "boxnet", NetName: netName, NetIP: netIP, Ports: ports,
 	}
 	b, err := json.Marshal(spec)
 	if err != nil {
@@ -342,7 +377,7 @@ func (ctx *composeRun) startService(name string, force, noBuild bool, stdout, st
 	}
 	// The service name is the alias other services use, so it goes into the
 	// network's hosts file beside the box's own name.
-	if err := withNetLock(ctx.netName, func(c *netConfig) error {
+	if err := withNetLock(netName, func(c *netConfig) error {
 		if c.Aliases == nil {
 			c.Aliases = map[string][]string{}
 		}
@@ -351,7 +386,7 @@ func (ctx *composeRun) startService(name string, force, noBuild bool, stdout, st
 	}); err != nil {
 		return "", err
 	}
-	if c, err := loadNetConfig(ctx.netName); err == nil {
+	if c, err := loadNetConfig(netName); err == nil {
 		writeHosts(&c, boxesDir())
 	}
 	return boxName, nil
@@ -467,7 +502,7 @@ func runComposeDown(project *composeProject, rmi string, stdout, stderr *os.File
 	if len(state.Networks) > 0 {
 		nets = state.Networks
 	}
-	for _, n := range nets {
+	for _, n := range networksToRemove(project, nets) {
 		if err := netDown(n); err != nil {
 			fmt.Fprintf(stderr, "narwal compose: %v\n", err)
 		}
@@ -482,6 +517,20 @@ func runComposeDown(project *composeProject, rmi string, stdout, stderr *os.File
 	}
 	removeComposeState(projectName(project))
 	return 0
+}
+
+// networksToRemove is what down may take away: the networks up recorded, minus
+// every one the file marks external. An external network belongs to somebody
+// else and is never created or removed here.
+func networksToRemove(p *composeProject, recorded []string) []string {
+	out := make([]string, 0, len(recorded))
+	for _, n := range recorded {
+		if net, ok := p.Networks[n]; ok && net.External {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 func ctxNetworks(p *composeProject) []string {
