@@ -732,3 +732,38 @@ go build -o bin/narwal ./cmd/narwal:
 
 Nicht gemessen: der Windows-Prozess selbst und ein echter Import; dafuer fehlt
 Windows an dieser Stelle.
+
+## narwal: narwal.exe legt eine WSL-Distro an und startet darin eine Box (07.12.2026)
+
+Gemessen ueber Interop von der Alpine-WSL-Distro aus, also als echter
+Windows-Prozess: `/tmp/narwal.exe ...`. Binary mit
+CGO_ENABLED=0 GOOS=windows go build -trimpath -ldflags "-s -w" -> 2,5 MB.
+
+1. Rootfs ohne Shell (nur /bin/narwal, passwd, group, CA, resolv.conf, leere
+   Verzeichnisse, 3,7 MB tgz): `wsl-init` importiert, aber jeder Start endet mit
+   `<3>WSL (9 - Relay) ERROR: CreateProcessCommon:881: execvpe(/bin/sh) failed`.
+   Auch mit ausdruecklichem Kommando (`wsl -d X -u root -- /bin/narwal version`),
+   also verlangt WSL selbst eine Shell. Die Antwort auf "reicht das Binary?" ist
+   damit: nein.
+2. Rootfs mit busybox-static (apk fetch busybox-static, 1,05 MB, static-pie) als
+   /bin/busybox und /bin/sh -> busybox, plus Nutzer narwal: tgz 4,3 MB.
+   - `narwal.exe wsl-init --name narwal-probe --dir ... --tar ... --user narwal`
+     laeuft durch: wsl --import, wslconf im neuen System, Meldung mit dem
+     Aufrufweg `wsl -d narwal-probe`.
+   - `wsl -d narwal-probe -u root -- /bin/narwal version` -> `narwal 0.1.0`.
+   - `wsl -d narwal-probe -u narwal -- sh -c 'echo $HOME'` -> /home/narwal
+     (busybox hat nur sh verlinkt, `id` fehlt daher als Applet).
+   - `wsl -d narwal-probe -u root -- /bin/narwal run --rm --net host alpine echo
+     distro-ok` -> zieht alpine, entpackt, und die Box gibt `distro-ok` aus.
+     Damit ist der ganze Weg belegt: narwal.exe -> wsl-init -> wsl --import ->
+     /bin/narwal -> Pull -> Box.
+   - `narwal.exe wsl-delete --name narwal-probe --yes` -> "narwal-probe is gone";
+     das Verzeichnis bleibt wie dokumentiert und wurde von Hand entfernt.
+3. Laerm am Rand, nicht behoben: `wsl: Failed to translate 'C:\...'` fuer jeden
+   Windows-PATH-Eintrag und `wsl: Failed to mount C:\` in der neuen Distro. Beides
+   kommt von geerbter Windows-Umgebung und Automount, nicht von narwal; die Box
+   selbst laeuft unbeeinflusst.
+
+Beim Bau zu beachten: Linux-Binary statisch (CGO_ENABLED=0), sonst fehlt der
+musl-Lader im Rootfs (`chroot: can't execute /bin/narwal`), und das tgz
+ausdruecklich aus den genannten Pfaden packen, nie aus dem Home.
