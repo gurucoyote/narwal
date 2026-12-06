@@ -225,18 +225,6 @@ func fallbackExec(spec execSpec, stderr *os.File) int {
 	// the joined tree - so the lookup is done by hand against the box's PATH.
 	// nsenter does the same by exec'ing inside the box.
 	prog := lookInBox(spec.Argv[0], envValue(spec.Env, "PATH"))
-	if os.Getenv("NARWAL_DEBUG_EXEC") != "" {
-		if fi, err := os.Stat("/bin/true"); err != nil {
-			fmt.Fprintf(stderr, "debug: stat /bin/true: %v\n", err)
-		} else {
-			fmt.Fprintf(stderr, "debug: stat /bin/true ok, mode=%v\n", fi.Mode())
-		}
-		if wd, err := os.Getwd(); err != nil {
-			fmt.Fprintf(stderr, "debug: getwd: %v\n", err)
-		} else {
-			fmt.Fprintf(stderr, "debug: wd=%s prog=%s path=%q\n", wd, prog, envValue(spec.Env, "PATH"))
-		}
-	}
 	cmd := exec.Command(prog, spec.Argv[1:]...)
 	cmd.Dir = cwd
 	cmd.Env = spec.Env
