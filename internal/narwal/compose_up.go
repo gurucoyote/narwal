@@ -363,6 +363,7 @@ func (ctx *composeRun) startService(name string, force, noBuild bool, stdout, st
 	spec := runSpec{
 		Rootfs: filepath.Join(imgDir, "rootfs"), BoxDir: dir, Argv: argv, Env: env, Cwd: cwd,
 		Hostname: host, Mounts: mounts, Net: "boxnet", NetName: netName, NetIP: netIP, Ports: ports,
+		User: svc.User,
 	}
 	b, err := json.Marshal(spec)
 	if err != nil {

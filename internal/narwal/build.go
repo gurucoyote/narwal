@@ -518,6 +518,7 @@ func runInRootfs(rootfs string, argv []string, env []string, cwd, user, netMode 
 		Cwd:      cwd,
 		Hostname: "narwal-build",
 		Net:      netMode,
+		User:     user,
 	}
 	b, err := json.Marshal(spec)
 	if err != nil {

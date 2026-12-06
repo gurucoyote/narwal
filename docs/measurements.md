@@ -596,3 +596,37 @@ Ergebnis in narwal (exec.go, Fallback ohne nsenter):
   api healthy, jq-Gate Exit 0.
 Vorher scheiterte derselbe Lauf an jedem Healthcheck mit
 "narwal exec: no such file or directory".
+
+## narwal: USER, compose `user:` und `-u` (06.12.2026)
+
+Gemessen am Binary (`bin/narwal`), `NARWAL_ROOT=/root/.hermes/cache/scratch/narwal-root`,
+WSL2 Alpine, als root, Kernel 6.18.
+
+- Vorher, aus dem Code: `compose.yaml` las `user:` ein und benutzte es nie;
+  `build.go` gab `cfg.Config.User` an `runInRootfs` weiter, und dort fiel es weg,
+  weil `runSpec` kein User-Feld hatte. Jede Box und jedes `RUN` lief als root.
+- `compose.yaml` mit `user: "1000:1000"` und
+  `command: ["sh", "-c", "echo uid=$(id -u) gid=$(id -g); touch /etc/x"]` ->
+  Log der Box: `uid=1000 gid=1000` und `touch: /etc/x: Permission denied`.
+  Die Rechte sind wirklich weg, nicht nur die id gesetzt.
+- Dockerfile `FROM alpine`, `RUN echo root-uid=$(id -u)`, `USER 1000:1000`,
+  `RUN echo user-uid=$(id -u)` -> `root-uid=0`, `user-uid=1000`; anschliessend
+  `narwal run --rm uimg:latest sh -c 'echo bild-uid=$(id -u)'` -> `bild-uid=1000`.
+  `USER` wirkt also auf die folgenden `RUN` und landet in der Image-Config.
+- Name statt Zahl: `RUN adduser -D app`, `USER app` ->
+  `RUN id -u; id -gn` gibt `1000` und `app`;
+  `narwal run --rm -u app uimg2:latest sh -c 'id -u; id -gn'` -> `1000`, `app`.
+- Unbekannter Name: `USER ghost` bricht den Build ab mit
+  `user "ghost" is not in the image's /etc/passwd; use the numeric id ("1000:1000") or create the account in the image`,
+  `narwal build: line 3: RUN true: exit code 125`. `narwal run -u ghost alpine true`
+  gibt dieselbe Meldung.
+- `narwal run -d --name ubox -u 1000 alpine sleep 60`, dann `narwal stop ubox` ->
+  Exit-Code 143 im Box-Verzeichnis; der Init kann die Box also auch als uid 1000
+  noch beenden.
+
+Warum die Aufloesung im Elternprozess steht: der User-Namespace mappt die ids beim
+Klonen (vorher ist nur `0` gemappt, deshalb scheiterte `setgroups` mit
+`operation not permitted`). Nachtraeglich laesst sich keine id hinzufuegen. Ein
+nicht-root Host hat nur eine id zu vergeben; dort verweigert narwal `user:` mit
+Begruendung, statt still als root zu starten (nicht gemessen, weil dieser Rechner
+als root laeuft).

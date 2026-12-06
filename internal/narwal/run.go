@@ -40,6 +40,14 @@ type runSpec struct {
 	NetName  string      `json:"net_name,omitempty"`
 	NetIP    string      `json:"net_ip,omitempty"`
 	Ports    []string    `json:"ports,omitempty"`
+	// User is "uid", "uid:gid", "name" or "name:group"; empty means root.
+	User string `json:"user,omitempty"`
+	// UID, GID and Groups are the resolved form of User, written by the parent
+	// before the box starts: the user namespace has to map these ids, and the
+	// mapping cannot change afterwards.
+	UID    uint32   `json:"uid,omitempty"`
+	GID    uint32   `json:"gid,omitempty"`
+	Groups []uint32 `json:"groups,omitempty"`
 }
 
 // runRun parses "narwal run" and starts the box.
@@ -57,6 +65,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		envs     []string
 		ports    []string
 		network  = defaultNetName
+		userFlag string
 		image    string
 		cmdArgs  []string
 	)
@@ -68,6 +77,10 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		}
 		if v, ok := flagValue(args, &i, "--net", ""); ok {
 			netMode = v
+			continue
+		}
+		if v, ok := flagValue(args, &i, "--user", "-u"); ok {
+			userFlag = v
 			continue
 		}
 		if v, ok := flagValue(args, &i, "--hostname", ""); ok {
@@ -265,6 +278,12 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		}
 	}
 
+	// The flag wins over the image, the way docker does it.
+	user := cfg.Config.User
+	if userFlag != "" {
+		user = userFlag
+	}
+
 	env := imageEnv(cfg.Config.Env, envs)
 	spec := runSpec{
 		Rootfs:   abs,
@@ -278,6 +297,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		NetName:  netName,
 		NetIP:    netIP,
 		Ports:    ports,
+		User:     user,
 	}
 	if err := writeSpec(dir, spec); err != nil {
 		fmt.Fprintf(stderr, "narwal run: %v\n", err)
@@ -441,6 +461,18 @@ func initBox(args []string, stderr *os.File) int {
 		fmt.Fprintf(stderr, "narwal: init: %v\n", err)
 		markExited(exitFile, 125)
 		return 125
+	}
+
+	// The ids were resolved against the image and mapped into the namespace by
+	// the parent; they have to be applied before the program starts, because
+	// dropping privileges afterwards is no drop at all.
+	ids := userIDs{UID: spec.UID, GID: spec.GID, Groups: spec.Groups}
+	if !ids.isRoot() {
+		if err := applyUser(ids); err != nil {
+			fmt.Fprintf(stderr, "narwal: init: %v\n", err)
+			markExited(exitFile, 125)
+			return 125
+		}
 	}
 
 	child := exec.Command(spec.Argv[0], spec.Argv[1:]...)

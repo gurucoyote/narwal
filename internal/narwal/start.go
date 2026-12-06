@@ -29,6 +29,24 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 	}
 	defer logFile.Close()
 
+	// The user is resolved against the image here, before the namespace exists:
+	// the ids have to be part of the mapping, and the mapping cannot grow later.
+	spec, hasSpec := readSpecOf(dir)
+	if hasSpec && spec.User != "" {
+		ids, err := resolveUser(spec.Rootfs, spec.User)
+		if err != nil {
+			fmt.Fprintf(stderr, "narwal: %v\n", err)
+			os.RemoveAll(dir)
+			return 125
+		}
+		spec.UID, spec.GID, spec.Groups = ids.UID, ids.GID, ids.Groups
+		if err := writeSpec(dir, spec); err != nil {
+			fmt.Fprintf(stderr, "narwal: %v\n", err)
+			os.RemoveAll(dir)
+			return 125
+		}
+	}
+
 	// The re-exec has to name the entry point exactly as the running binary
 	// expects it. os.Args[0] is useless here: the multicall dispatcher rewrites it
 	// to the command name ("narwal") even though the file on disk is akmesh, and
@@ -68,11 +86,16 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 	if netMode == "none" || netMode == "boxnet" || netMode == "pasta" {
 		cloneFlags |= unix.CLONE_NEWNET
 	}
+	uidMap, gidMap, setgroups, err := userNamespaceMappings(spec)
+	if err != nil {
+		fmt.Fprintf(stderr, "narwal: %v\n", err)
+		return 125
+	}
 	child.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:                 cloneFlags,
-		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
-		GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
-		GidMappingsEnableSetgroups: false,
+		UidMappings:                uidMap,
+		GidMappings:                gidMap,
+		GidMappingsEnableSetgroups: setgroups,
 	}
 	// pasta's resolver has to exist before the box starts: the box mounts it
 	// read-only over /etc/resolv.conf during setup, and the image stays clean.
@@ -276,4 +299,29 @@ func runStart(args []string, stdout, stderr *os.File, restart bool) int {
 		return 1
 	}
 	return launch(dir, name, st.Image, spec.Net, spec.Argv, true, false, st.ID, true, os.Stdin, stdout, stderr)
+}
+
+// userNamespaceMappings maps the ids a box needs into its user namespace. Root
+// needs one mapping; a named user needs its ids as well, and only a root host
+// may add them, because an unprivileged user has a single id to give.
+func userNamespaceMappings(spec runSpec) (uidMap, gidMap []syscall.SysProcIDMap, setgroups bool, err error) {
+	uidMap = []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}}
+	gidMap = []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}}
+	if spec.UID == 0 && spec.GID == 0 {
+		return uidMap, gidMap, false, nil
+	}
+	if os.Geteuid() != 0 {
+		return nil, nil, false, fmt.Errorf("user %q needs root on the host: an unprivileged user namespace can map one id, not 0 and %d", spec.User, spec.UID)
+	}
+	uidMap = []syscall.SysProcIDMap{{ContainerID: 0, HostID: 0, Size: 1}}
+	gidMap = []syscall.SysProcIDMap{{ContainerID: 0, HostID: 0, Size: 1}}
+	if spec.UID != 0 {
+		uidMap = append(uidMap, syscall.SysProcIDMap{ContainerID: int(spec.UID), HostID: int(spec.UID), Size: 1})
+	}
+	if spec.GID != 0 {
+		gidMap = append(gidMap, syscall.SysProcIDMap{ContainerID: int(spec.GID), HostID: int(spec.GID), Size: 1})
+	}
+	// setgroups is only allowed when the mapping was written by root; without
+	// it the box could not take the supplementary groups of the account.
+	return uidMap, gidMap, true, nil
 }

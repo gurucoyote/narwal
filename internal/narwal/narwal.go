@@ -82,6 +82,8 @@ Flags of run:
                        pasta: userland network, no host rule needed; the box gets
                        10.0.2.15, the host is 10.0.2.2; -p publishes a port
   --hostname NAME      host name inside the box
+  -u, --user USER      run as this user: "1000", "1000:1000" or a name from the
+                       image's /etc/passwd (default: the image's USER)
   --rootfs DIR         run DIR as the root filesystem instead of an image
   --shell              start /bin/sh instead of the image's command
 
