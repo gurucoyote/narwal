@@ -119,7 +119,12 @@ type imageConfig struct {
 		Cmd        []string `json:"Cmd"`
 		WorkingDir string   `json:"WorkingDir"`
 		User       string   `json:"User"`
+		// EXPOSE and LABEL are not read by the runtime, but docker keeps them
+		// in the image, and "inspect" is where an agent looks for them.
+		ExposedPorts map[string]struct{} `json:"ExposedPorts,omitempty"`
+		Labels       map[string]string   `json:"Labels,omitempty"`
 	} `json:"config"`
+	Author string `json:"author,omitempty"`
 	RootFS struct {
 		DiffIDs []string `json:"diff_ids"`
 	} `json:"rootfs"`

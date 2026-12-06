@@ -69,10 +69,13 @@ type inspectImage struct {
 }
 
 type inspectImgCfg struct {
-	Env        []string `json:"Env"`
-	Cmd        []string `json:"Cmd"`
-	Entrypoint []string `json:"Entrypoint"`
-	WorkingDir string   `json:"WorkingDir"`
+	Env          []string            `json:"Env"`
+	Cmd          []string            `json:"Cmd"`
+	Entrypoint   []string            `json:"Entrypoint"`
+	WorkingDir   string              `json:"WorkingDir"`
+	User         string              `json:"User,omitempty"`
+	ExposedPorts map[string]struct{} `json:"ExposedPorts,omitempty"`
+	Labels       map[string]string   `json:"Labels,omitempty"`
 }
 
 // runInspect is "narwal inspect NAME|IMAGE".
@@ -182,10 +185,13 @@ func inspectOneImage(r ref) (inspectImage, bool) {
 	}
 	var cfg struct {
 		Config struct {
-			Env        []string `json:"Env"`
-			Cmd        []string `json:"Cmd"`
-			Entrypoint []string `json:"Entrypoint"`
-			WorkingDir string   `json:"WorkingDir"`
+			Env          []string            `json:"Env"`
+			Cmd          []string            `json:"Cmd"`
+			Entrypoint   []string            `json:"Entrypoint"`
+			WorkingDir   string              `json:"WorkingDir"`
+			User         string              `json:"User"`
+			ExposedPorts map[string]struct{} `json:"ExposedPorts"`
+			Labels       map[string]string   `json:"Labels"`
 		} `json:"config"`
 	}
 	if err := json.Unmarshal(cfgBytes, &cfg); err != nil {
@@ -209,6 +215,9 @@ func inspectOneImage(r ref) (inspectImage, bool) {
 		Config: inspectImgCfg{
 			Env: cfg.Config.Env, Cmd: cfg.Config.Cmd,
 			Entrypoint: cfg.Config.Entrypoint, WorkingDir: cfg.Config.WorkingDir,
+			User:         cfg.Config.User,
+			ExposedPorts: cfg.Config.ExposedPorts,
+			Labels:       cfg.Config.Labels,
 		},
 		RootFS: map[string]any{"Type": "layers", "Layers": []string{}},
 	}, true

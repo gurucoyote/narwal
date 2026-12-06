@@ -661,3 +661,50 @@ Boxen `ub` (`run -d --name ub -u 1000 alpine sleep 120`) und `rb` (ohne -u),
 - Fuer Boxen mit Nutzer wird nsenter nicht mehr benutzt: nsenter kann den
   User-Namespace nicht betreten, die ids werden im Fallback-Pfad per Credential
   am Kindprozess gesetzt.
+
+## narwal build gegen docker und podman (06.12.2026)
+
+Referenz: Auf diesem Rechner ist /usr/bin/docker ein Skript, das "Emulate Docker
+CLI using podman" meldet und dann podman 5.8.0 aufruft. Echter docker war nur
+erreichbar, indem er in einem podman-Container lief:
+`podman run --privileged -d --name dindref docker:27-dind`, danach
+`podman exec dindref docker version` -> Server 27.5.1 (BuildKit). Projekt per
+`podman cp` hinein, gebaut mit `docker build --no-cache -t mcpprobe:latest /src`
+beziehungsweise `podman build` und `narwal build`.
+
+Projekt (7 Anweisungen): FROM alpine:3.20, ENV A=1 B=2, WORKDIR /w,
+RUN echo run-narwal > /a && cat /a, COPY datei.txt /w/kopie.txt, EXPOSE 8080,
+ADD lokal.txt /w/.
+
+Ausgabeform
+- podman (und altes docker) drucken "STEP n/m: <Anweisung>" fuer jede
+  Anweisung; narwal druckte nur FROM und RUN. Behoben: jede Anweisung bekommt
+  ihre Zeile, Cache-Treffer melden "--> Using cache".
+- BuildKit (docker 27.5.1) druckt gar keine "Step"-Zeile: "#6 [2/5] WORKDIR /w",
+  Fortschrittszeilen zum Layer-Download, "#10 exporting to image". Das ist ein
+  anderer Drucker, keine andere Semantik; narwal bildet ihn nicht nach (offen,
+  als Satz hier statt als Nachbau).
+- narwal kennt keine Image-ID je Schritt ("--> e082da4cd1cf" bei podman); die
+  Kette wird gehasht, nicht pro Schritt veroeffentlicht.
+
+Zeiten, gleiches Projekt, gleicher Rechner
+- narwal --no-cache 0,35 s; narwal mit Cache 0,07 s.
+- docker 27.5.1 in podman --no-cache 11,59 s; mit Cache 1,00 s. Die Zahl
+  enthaelt den Aufrufweg durch podman exec und BuildKits Export; sie ist
+  nicht als "docker ist 30-mal langsamer" zu lesen, sondern als Groessenordnung
+  fuer denselben Build.
+
+Ergebnis, geprueft am laufenden Image
+- ENV A=1 B=2, ENV OLD 1 (alte Form), WORKDIR /w und WORKDIR sub (relativ, wird
+  /sub), RUN in Exec-Form ["sh","-c","pwd"], COPY, ADD einer Datei und ADD eines
+  tar.gz (entpackt: /opt/datei.txt) liefern bei narwal und docker denselben
+  Inhalt; `pwd` in beiden /sub, `echo $OLD` in beiden 1.
+- EXPOSE und LABEL landeten vorher nirgends; jetzt in der Image-Config und in
+  `narwal inspect` sichtbar (8080/tcp, 9090/tcp, Label org.owner=probe),
+  MAINTAINER als author.
+- Ein Tag, der schon existiert, wurde frueher abgelehnt ("remove it with narwal
+  rmi"); jetzt ersetzt build ihn wie docker, ausser eine Box benutzt das Image.
+- Fehlermeldung bei fehlgeschlagenem RUN: narwal "narwal build: line 2: RUN ...
+  exit code 3" (Exit 1), docker "#5 ERROR: process \"/bin/sh -c ...\" did not
+  complete successfully: exit code: 3". Beide nennen den Exit-Code; narwal
+  zusaetzlich die Zeile.

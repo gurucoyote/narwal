@@ -282,6 +282,10 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 				envIndex[key] = k
 			}
 		}
+		// docker prints every instruction as a step, metadata ones included;
+		// printing only FROM and RUN made the output look like it skipped
+		// anything that did not start a box.
+		fmt.Fprintf(stdout, "Step %d/%d: %s %s\n", step, total, in.name, strings.TrimSpace(args))
 		switch in.name {
 		case "ARG":
 			name, def, hasDefault := strings.Cut(args, "=")
@@ -342,7 +346,7 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 			if cacheOn {
 				if layer, ok := cacheLookup(key); ok {
 					if err := extractLayer(layer, cur.rootfs); err == nil {
-						fmt.Fprintf(stdout, "CACHED step %d/%d: RUN %s\n", step, total, args)
+						fmt.Fprintf(stdout, "--> Using cache\n")
 						cur.chain = nextChain(cur.chain, key)
 						continue
 					} else {
@@ -350,7 +354,6 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 					}
 				}
 			}
-			fmt.Fprintf(stdout, "Step %d/%d: RUN %s\n", step, total, args)
 			env := append([]string{}, cfg.Config.Env...)
 			cwd := cfg.Config.WorkingDir
 			if cwd == "" {
@@ -394,10 +397,33 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 			cfg.Config.Entrypoint = argv
 		case "USER":
 			cfg.Config.User = args
-		case "EXPOSE", "LABEL", "MAINTAINER":
-			// Accepted and recorded nowhere the runtime reads: a box starts from
-			// CMD/ENTRYPOINT and its ports come from "run -p". Refusing them would
-			// break Dockerfiles that are otherwise fine.
+		case "EXPOSE":
+			// The runtime does not read these - a box's ports come from "run -p"
+			// - but docker records them, and inspect is where they are looked
+			// for, so they go into the image config the same way.
+			for _, port := range strings.Fields(args) {
+				if !strings.Contains(port, "/") {
+					port += "/tcp"
+				}
+				if cfg.Config.ExposedPorts == nil {
+					cfg.Config.ExposedPorts = map[string]struct{}{}
+				}
+				cfg.Config.ExposedPorts[port] = struct{}{}
+			}
+		case "LABEL":
+			pairs, err := parseEnvPairs(args)
+			if err != nil {
+				cleanup()
+				return "", fmt.Errorf("line %d: LABEL: %w", in.line, err)
+			}
+			if cfg.Config.Labels == nil {
+				cfg.Config.Labels = map[string]string{}
+			}
+			for k, v := range pairs {
+				cfg.Config.Labels[k] = v
+			}
+		case "MAINTAINER":
+			cfg.Author = args
 		}
 		// Every instruction that did not advance the chain itself still moves it:
 		// a changed ENV or WORKDIR has to invalidate the RUN behind it, even
@@ -428,8 +454,16 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 	}
 	dest = imageDir(key)
 	if _, err := os.Stat(dest); err == nil {
-		cleanup()
-		return "", fmt.Errorf("an image named %s exists already; remove it with narwal rmi or build under another tag", name)
+		// docker and podman replace a tag in place; refusing to build over an
+		// existing name broke every loop that rebuilt and started again.
+		if used, box := imageInUse(dest); used {
+			cleanup()
+			return "", fmt.Errorf("image %s is used by box %q; remove the box first", name, box)
+		}
+		if err := os.RemoveAll(dest); err != nil {
+			cleanup()
+			return "", err
+		}
 	}
 	cur.cfg.RootFS.DiffIDs = []string{"sha256:" + id}
 	b, err := json.MarshalIndent(cur.cfg, "", "  ")
