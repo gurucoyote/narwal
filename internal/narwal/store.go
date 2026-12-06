@@ -203,3 +203,24 @@ func defaultPlatform() string {
 }
 
 func boxDir(name string) string { return filepath.Join(boxesDir(), name) }
+
+// validName guards every name that becomes a directory or a file under the
+// store: a box, a compose project, a network. "/" and ".." would otherwise
+// steer writes and reads out of the store; the rest is docker's own alphabet,
+// so a name that works in docker works here.
+func validName(kind, s string) error {
+	if s == "" {
+		return fmt.Errorf("the %s name is empty", kind)
+	}
+	for i, r := range s {
+		ok := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			r == '.' || r == '_' || r == '-'
+		if !ok {
+			return fmt.Errorf("%s name %q contains %q; use letters, digits, dot, underscore and dash", kind, s, string(r))
+		}
+		if i == 0 && (r == '.' || r == '-' || r == '_') {
+			return fmt.Errorf("%s name %q starts with %q; start with a letter or a digit", kind, s, string(r))
+		}
+	}
+	return nil
+}

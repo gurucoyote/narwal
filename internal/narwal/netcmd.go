@@ -31,6 +31,10 @@ func runNetInit(args []string, stdout, stderr *os.File) int {
 			return 2
 		}
 	}
+	if err := validName("network", name); err != nil {
+		fmt.Fprintf(stderr, "narwal net-init: %v\n", err)
+		return 2
+	}
 	if os.Geteuid() != 0 {
 		fmt.Fprintln(stderr, "narwal net-init needs CAP_NET_ADMIN on the host; run it as root once")
 		return 1
@@ -111,6 +115,10 @@ func runNetwork(args []string, stdout, stderr *os.File) int {
 			return 2
 		}
 		name := rest[0]
+		if err := validName("network", name); err != nil {
+			fmt.Fprintf(stderr, "narwal network create: %v\n", err)
+			return 2
+		}
 		c := defaultNetConfig(name)
 		subnetGiven := false
 		for i := 1; i < len(rest); i++ {

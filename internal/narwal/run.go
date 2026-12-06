@@ -218,6 +218,10 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 	if name == "" {
 		name = defaultBoxName(image)
 	}
+	if err := validName("box", name); err != nil {
+		fmt.Fprintf(stderr, "narwal run: %v\n", err)
+		return 2
+	}
 	if _, err := os.Stat(boxDir(name)); err == nil {
 		fmt.Fprintf(stderr, "narwal run: a box named %q exists already\n", name)
 		return 1

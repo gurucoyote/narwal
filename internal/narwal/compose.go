@@ -210,6 +210,23 @@ func loadCompose(path string) (*composeProject, error) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	// Every one of these names becomes a directory or a file under the store;
+	// a ".." in compose.yaml used to create them outside it.
+	if p.Name != "" {
+		if err := validName("project", p.Name); err != nil {
+			return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
+		}
+	}
+	for _, name := range names {
+		if err := validName("service", name); err != nil {
+			return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
+		}
+		if c := p.Services[name].ContainerName; c != "" {
+			if err := validName("container_name", c); err != nil {
+				return nil, fmt.Errorf("service %q: %w", name, err)
+			}
+		}
+	}
 	for _, name := range names {
 		svc := p.Services[name]
 		if svc.Image == "" && svc.Build == nil {
