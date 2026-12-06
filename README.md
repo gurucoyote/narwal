@@ -18,7 +18,8 @@ binary as `akmesh narwal`; there it runs under akmesh's Landlock policy. This
 repository is the source of that code: akmesh requires this module instead of
 carrying a copy.
 
-Boxes are Linux namespaces; on Windows nothing here runs. An embedder can hand
+Boxes are Linux namespaces; on Windows they run inside a WSL distribution, and
+`narwal wsl-init`, `wsl-list`, `wsl-default` and `wsl-delete` manage it. An embedder can hand
 the call to a Linux distribution by setting `narwal.SetForward` (akmesh does
 exactly that); without a route the Windows build says so instead of pretending.
 

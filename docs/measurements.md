@@ -711,3 +711,24 @@ Ergebnis, geprueft am laufenden Image
   exit code 3" (Exit 1), docker "#5 ERROR: process \"/bin/sh -c ...\" did not
   complete successfully: exit code: 3". Beide nennen den Exit-Code; narwal
   zusaetzlich die Zeile.
+
+## narwal: die WSL-Befehle in narwal, 06.12.2026
+
+Aus akmesh kopiert (Import-Pfade geaendert, sonst nichts), danach die Namen von
+akmesh auf narwal umgestellt: Distro "narwal", Nutzer "narwal", /bin/narwal,
+narwal-wsl.tar. Ausprobiert auf diesem Rechner (WSL2, Linux-Seite), Binary mit
+go build -o bin/narwal ./cmd/narwal:
+
+- `narwal wsl-list` -> vier Zeilen aus dem echten wsl.exe ueber Interop:
+  Ubuntu-24.04, alpine, golang, akmesh. Exit 0. Der Aufrufweg steht also, auch
+  wenn er hier ueber Interop und nicht im Windows-Prozess laeuft.
+- `narwal wsl-init --help` -> Usage-Zeile, Exit 0.
+- `narwal wsl-init --tar /tmp/narwal-min.tgz` -> "wsl-init: LOCALAPPDATA is not
+  set; name a directory with --dir". Der Weg bis dorthin (wsl.Available,
+  Registrierung geprueft) laeuft also; LOCALAPPDATA gibt es nur unter Windows.
+- `narwal --help` hat einen Abschnitt "Windows (WSL)" mit den fuenf Befehlen.
+- GOOS=windows go build ./... und GOOS=darwin leer; die Tests aller vier Pakete
+  gruen, der UTF-16-Test mit "narwal" statt "akmesh" als Fixture.
+
+Nicht gemessen: der Windows-Prozess selbst und ein echter Import; dafuer fehlt
+Windows an dieser Stelle.

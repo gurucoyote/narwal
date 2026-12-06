@@ -28,6 +28,10 @@ wsl.exe route from its own `cmd/narwal/wire_windows.go`.
   and the box lifecycle.
 - `cmd/narwal/`: the standalone binary. It refuses a set AKMESH_POLICY instead
   of running unconfined.
+- `internal/wsl`, `internal/wslcmd`, `internal/wslconf`, `internal/wslrun`: the
+  Windows side. `wsl-init`, `wsl-list`, `wsl-default`, `wsl-delete` and `wslconf`
+  manage the WSL distribution the boxes run in; every other command on Windows is
+  handed to `/bin/narwal` inside that distribution.
 - `docs/`: the design notes and the measurements that belong to narwal alone.
 
 ## Build, test, prove
