@@ -21,3 +21,10 @@ import (
 func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int {
 	return internal.Run(cmd, args, stdin, stdout, stderr)
 }
+
+// SetForward is the embedder's Windows route: Windows has no boxes, so an
+// embedder that can hand the call to a Linux distribution installs that route
+// here once, from its main. On Linux it does nothing.
+func SetForward(forward func(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int) {
+	internal.SetForward(forward)
+}

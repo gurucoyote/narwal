@@ -14,9 +14,11 @@ under akmesh's Landlock policy. Nothing is copied: akmesh requires this module
 and replaces it with the local path, the same way it does with kuhl.
 
 The rule that follows from that: a change here must not depend on akmesh
-internals. The one exception that used to exist - the Windows forwarding into
-the akmesh WSL distribution - stays in akmesh, and this repository says honestly
-that boxes need Linux.
+internals. Windows is the one place where an embedder has something this module
+cannot have - a route into a Linux distribution. The module does not carry that
+route; it asks for it: `narwal.SetForward` installs the embedder's route once,
+and without one the Windows build refuses the call honestly. akmesh installs its
+wsl.exe route from its own `cmd/narwal/wire_windows.go`.
 
 ## Layout
 
