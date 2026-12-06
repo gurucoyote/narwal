@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -126,19 +128,22 @@ rest:
 
 // initExec is the child side: put the command into the box, then run it.
 //
-// Why this does not simply call setns itself, measured on this kernel:
+// Why this does not simply call setns and exec (measured 06.12.2026,
+// acmesh-yiqv):
 //
-//	setns(2) for a mount namespace fails with EINVAL when the caller shares its
-//	filesystem with other threads - and the Go runtime always has more than one
-//	thread. A single-threaded caller (python, a C helper) succeeds on the same
-//	descriptor, so it is not a permission problem: ipc and uts namespaces do
-//	switch fine from Go, mount namespaces do not.
+//   - setns(2) for a mount namespace fails with EINVAL while the caller shares
+//     its fs_struct with another thread, and the Go runtime always has more
+//     than one. unshare(CLONE_FS) gives this thread its own fs_struct and the
+//     join then succeeds; measured on kernel 6.18 with a Go probe.
+//   - setns(CLONE_NEWPID) applies to children only: a process that replaces
+//     itself with the command stays in the host pid namespace. So the command
+//     is started as a child and waited for, and the child lands in the box.
+//   - the descriptors have to be opened before the first join, because after
+//     joining the mount namespace /proc belongs to the box and the host pid is
+//     no longer in it.
 //
-// So the switch is handed to util-linux' nsenter when it exists, which is small,
-// universal and does exactly this one thing. Without it, the fallback keeps what
-// Go can do (uts, ipc) and enters the box's file tree through /proc/<pid>/root
-// with chroot - the pid namespace is not joined that way, and the fallback says
-// so instead of pretending.
+// nsenter stays the first choice: it forwards signals and is the well-known
+// tool. The fallback joins all four namespaces (mount, uts, ipc, pid) itself.
 func initExec(args []string, stderr *os.File) int {
 	if len(args) != 1 {
 		fmt.Fprintln(stderr, "narwal: __exec needs a spec file")
@@ -165,33 +170,145 @@ func initExec(args []string, stderr *os.File) int {
 			"-m", "-u", "-i", "-p", "-n", "-w" + spec.Cwd, "--"}, spec.Argv...)
 		return syscallExec(argv, spec.Env, stderr)
 	}
+	return fallbackExec(spec, stderr)
+}
 
-	// Fallback: the namespaces Go can join, then the box's file tree.
-	for _, n := range []struct {
+// fallbackExec joins the box's namespaces without nsenter and runs the command
+// as a child, so that the pid namespace applies to it.
+func fallbackExec(spec execSpec, stderr *os.File) int {
+	// The joined namespaces belong to the THREAD that switched: setns installs a
+	// new nsproxy for the calling task, and a fork from another thread would
+	// copy the old one - the child then runs on the host (measured 06.12.2026:
+	// the command saw the host root while no call had failed). Locking the
+	// goroutine to its thread keeps the fork on the joined thread.
+	runtime.LockOSThread()
+	joins := []struct {
 		name string
 		flag int
-	}{{"uts", unix.CLONE_NEWUTS}, {"ipc", unix.CLONE_NEWIPC}} {
-		f, err := os.Open(fmt.Sprintf("/proc/%d/ns/%s", spec.PID, n.name))
+	}{
+		{"mnt", unix.CLONE_NEWNS},
+		{"uts", unix.CLONE_NEWUTS},
+		{"ipc", unix.CLONE_NEWIPC},
+		{"pid", unix.CLONE_NEWPID},
+	}
+	fds := make([]*os.File, 0, len(joins))
+	defer func() {
+		for _, f := range fds {
+			f.Close()
+		}
+	}()
+	for _, j := range joins {
+		f, err := os.Open(fmt.Sprintf("/proc/%d/ns/%s", spec.PID, j.name))
 		if err != nil {
 			fmt.Fprintf(stderr, "narwal exec: %v\n", err)
 			return 1
 		}
-		if err := unix.Setns(int(f.Fd()), n.flag); err != nil {
-			f.Close()
-			fmt.Fprintf(stderr, "narwal exec: setns(%s): %v\n", n.name, err)
-			return 1
-		}
-		f.Close()
+		fds = append(fds, f)
 	}
-	root := fmt.Sprintf("/proc/%d/root", spec.PID)
-	if err := syscall.Chroot(root); err != nil {
-		fmt.Fprintf(stderr, "narwal exec: chroot %s: %v (nsenter would join the pid namespace too)\n", root, err)
+	if err := unix.Unshare(unix.CLONE_FS); err != nil {
+		fmt.Fprintf(stderr, "narwal exec: unshare(CLONE_FS): %v\n", err)
 		return 1
 	}
-	if err := os.Chdir(spec.Cwd); err != nil {
-		os.Chdir("/")
+	for i, j := range joins {
+		if err := unix.Setns(int(fds[i].Fd()), j.flag); err != nil {
+			fmt.Fprintf(stderr, "narwal exec: setns(%s): %v\n", j.name, err)
+			return 1
+		}
 	}
-	return syscallExec(spec.Argv, spec.Env, stderr)
+
+	cwd := spec.Cwd
+	if cwd == "" {
+		cwd = "/"
+	}
+	// The command has to be found in the box's PATH, not the host's, and
+	// exec.LookPath was measured to fail here even though /bin/true exists in
+	// the joined tree - so the lookup is done by hand against the box's PATH.
+	// nsenter does the same by exec'ing inside the box.
+	prog := lookInBox(spec.Argv[0], envValue(spec.Env, "PATH"))
+	if os.Getenv("NARWAL_DEBUG_EXEC") != "" {
+		if fi, err := os.Stat("/bin/true"); err != nil {
+			fmt.Fprintf(stderr, "debug: stat /bin/true: %v\n", err)
+		} else {
+			fmt.Fprintf(stderr, "debug: stat /bin/true ok, mode=%v\n", fi.Mode())
+		}
+		if wd, err := os.Getwd(); err != nil {
+			fmt.Fprintf(stderr, "debug: getwd: %v\n", err)
+		} else {
+			fmt.Fprintf(stderr, "debug: wd=%s prog=%s path=%q\n", wd, prog, envValue(spec.Env, "PATH"))
+		}
+	}
+	cmd := exec.Command(prog, spec.Argv[1:]...)
+	cmd.Dir = cwd
+	cmd.Env = spec.Env
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+
+	// nsenter forwards signals; the child has to get them too, or Ctrl-C in an
+	// interactive exec only kills the helper.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, unix.SIGINT, unix.SIGTERM, unix.SIGHUP, unix.SIGQUIT, unix.SIGWINCH)
+	defer signal.Stop(sigs)
+	go func() {
+		for s := range sigs {
+			if p := cmd.Process; p != nil {
+				p.Signal(s)
+			}
+		}
+	}()
+
+	err := cmd.Run()
+	if cmd.ProcessState == nil {
+		fmt.Fprintf(stderr, "narwal exec: %v\n", err)
+		if errors.Is(err, os.ErrNotExist) {
+			return 127
+		}
+		return 1
+	}
+	return exitStatus(cmd.ProcessState)
+}
+
+// lookInBox resolves a command name against the box's PATH. An error is not
+// fatal here: if nothing is found the name is handed to exec unchanged, which
+// reports the honest "not found" for the box.
+func lookInBox(name, path string) string {
+	if strings.ContainsRune(name, '/') {
+		return name
+	}
+	if path == "" {
+		path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	}
+	for _, dir := range strings.Split(path, ":") {
+		if dir == "" {
+			continue
+		}
+		cand := filepath.Join(dir, name)
+		if fi, err := os.Stat(cand); err == nil && fi.Mode().IsRegular() {
+			return cand
+		}
+	}
+	return name
+}
+
+// envValue reads one KEY=VALUE from an environment list.
+func envValue(env []string, key string) string {
+	prefix := key + "="
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			return strings.TrimPrefix(kv, prefix)
+		}
+	}
+	return ""
+}
+
+// exitStatus turns a finished child into the shell's convention: the child's
+// own code, or 128+signal when it was killed.
+func exitStatus(ps *os.ProcessState) int {
+	if code := ps.ExitCode(); code >= 0 {
+		return code
+	}
+	if ws, ok := ps.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return 128 + int(ws.Signal())
+	}
+	return 1
 }
 
 // syscallExec replaces this process with the command, so stdio and the exit
