@@ -1274,6 +1274,9 @@ func randomID() string {
 // runRmi removes an image from the store. A build tool needs this: without it a
 // second build of the same tag is refused and there is no way out.
 func runRmi(args []string, stdout, stderr *os.File) int {
+	if !onlyWords("rmi", args, stderr) {
+		return 2
+	}
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, "narwal rmi: name an image")
 		return 2

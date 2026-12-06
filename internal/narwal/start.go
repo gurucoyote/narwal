@@ -239,6 +239,9 @@ func runStart(args []string, stdout, stderr *os.File, restart bool) int {
 	if restart {
 		verb = "restart"
 	}
+	if !onlyWords(verb, args, stderr) {
+		return 2
+	}
 	if len(args) != 1 {
 		fmt.Fprintf(stderr, "narwal %s: usage: narwal %s NAME\n", verb, verb)
 		return 2

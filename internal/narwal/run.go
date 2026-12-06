@@ -165,7 +165,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		}
 	}
 	if netMode == "boxnet" && os.Geteuid() != 0 {
-		fmt.Fprintln(stderr, "narwal run: --net boxnet needs root on the host (bridge and veth); use --net none or --net host without root")
+		fmt.Fprintln(stderr, "narwal run: --net boxnet needs root on the host (bridge and veth); use --net none, --net host or --net pasta without root")
 		return 1
 	}
 	if strings.ContainsAny(network, "/: ") || network == "" || network == "." || network == ".." {

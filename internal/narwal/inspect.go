@@ -77,6 +77,9 @@ type inspectImgCfg struct {
 
 // runInspect is "narwal inspect NAME|IMAGE".
 func runInspect(args []string, stdout, stderr *os.File) int {
+	if !onlyWords("inspect", args, stderr) {
+		return 2
+	}
 	if len(args) != 1 {
 		fmt.Fprintln(stderr, "narwal inspect: usage: narwal inspect NAME|IMAGE")
 		return 2

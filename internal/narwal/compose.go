@@ -410,7 +410,7 @@ func runCompose(args []string, stdin, stdout, stderr *os.File) int {
 		return composeConfig(project, path, stdout)
 	case "up":
 		if !detach {
-			fmt.Fprintln(stderr, "narwal compose: up runs detached in this version; use -d for the foreground form")
+			fmt.Fprintln(stderr, "narwal compose: up starts the services detached and returns; following them (docker's up without -d) is not implemented, use -d for docker's spelling")
 		}
 		return runComposeUp(project, source, force, noBuild, orphans, profiles, stdout, stderr)
 	case "down":

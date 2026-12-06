@@ -15,6 +15,9 @@ import (
 // typed. Every reader resolves that alias (imageDirResolved), so a tag costs a
 // few dozen bytes instead of a second copy of the tree.
 func runTag(args []string, stdout, stderr *os.File) int {
+	if !onlyWords("tag", args, stderr) {
+		return 2
+	}
 	if len(args) != 2 {
 		fmt.Fprintln(stderr, "narwal tag: usage: narwal tag SOURCE TARGET")
 		return 2

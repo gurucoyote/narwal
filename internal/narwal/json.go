@@ -335,7 +335,7 @@ func humanAge(d time.Duration) string {
 
 // runVersion answers "narwal version" in Docker's two-halves shape when asked
 // for JSON, and in one plain line otherwise.
-func runVersion(args []string, stdout *os.File) int {
+func runVersion(args []string, stdout, stderr *os.File) int {
 	jsonOut := false
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
@@ -344,6 +344,9 @@ func runVersion(args []string, stdout *os.File) int {
 			jsonOut = args[i] == "json"
 		case strings.HasPrefix(a, "--format="):
 			jsonOut = strings.TrimPrefix(a, "--format=") == "json"
+		case len(a) > 1 && strings.HasPrefix(a, "-"):
+			fmt.Fprintf(stderr, "narwal version: unknown flag %q (narwal version --help)\n", a)
+			return 2
 		}
 	}
 	if !jsonOut {

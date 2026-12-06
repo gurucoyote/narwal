@@ -385,6 +385,9 @@ func fileExists(p string) bool {
 
 // runPull is the "narwal pull" command body.
 func runPull(args []string, stdout, stderr *os.File) int {
+	if !onlyWords("pull", args, stderr) {
+		return 2
+	}
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, "narwal pull: name an image")
 		return 2

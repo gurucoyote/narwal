@@ -59,7 +59,7 @@ func runCP(args []string, stdin, stdout, stderr *os.File) int {
 			return 1
 		}
 		if !writable {
-			fmt.Fprintf(stderr, "narwal cp: %s is not running; its root is read-only (see docs/design/akmesh.md)\n", dstBox)
+			fmt.Fprintf(stderr, "narwal cp: %s is not running; its root is read-only (see docs/design/narwal-docker-compat.md)\n", dstBox)
 			return 1
 		}
 		dst, err = pathIn(base, dstRemote)
@@ -121,11 +121,18 @@ func resolveSide(name, inside string, forWrite bool) (string, bool, error) {
 			}
 		}
 		upper := filepath.Join(dir, "upper")
-		if !forWrite && dirExists(upper) {
-			return upper, false, nil
-		}
 		if forWrite {
 			return upper, false, nil
+		}
+		// A read looks in the layer first and only then in the image: upper
+		// exists for every box, so returning it unconditionally meant a read of
+		// a stopped box never found a file it had not written itself.
+		if dirExists(upper) {
+			if p, err := pathIn(upper, inside); err == nil {
+				if _, err := os.Lstat(p); err == nil {
+					return upper, false, nil
+				}
+			}
 		}
 		// A read of a stopped box falls back to the image it ran on.
 		if st.Image != "" {

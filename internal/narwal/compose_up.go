@@ -326,13 +326,9 @@ func (ctx *composeRun) startService(name string, force, noBuild bool, stdout, st
 	if err != nil {
 		return "", err
 	}
-	var ports []string
-	for _, p := range svc.Ports {
-		host, box, err := parsePortSpec(p)
-		if err != nil {
-			return "", err
-		}
-		ports = append(ports, host+":"+box)
+	ports, err := composePublishPorts(svc.Ports)
+	if err != nil {
+		return "", err
 	}
 	dir := boxDir(boxName)
 	if _, err := os.Stat(dir); err == nil {
@@ -722,6 +718,24 @@ func runComposePs(project *composeProject, profiles []string, format string, std
 		fmt.Fprintf(stdout, "%-24s %-24s %-8s %s\n", e.Name, e.Image, e.State, e.RunningFor)
 	}
 	return 0
+}
+
+// composePublishPorts turns compose's port list into the HOST:BOX form narwal
+// publishes. docker reads a bare "80" as a random host port; narwal has none to
+// hand out, so it says so instead of publishing ":80".
+func composePublishPorts(specs []string) ([]string, error) {
+	var ports []string
+	for _, p := range specs {
+		host, box, err := parsePortSpec(p)
+		if err != nil {
+			return nil, err
+		}
+		if host == "" {
+			return nil, fmt.Errorf("ports: %q names only the box port; write HOST:BOX, for example \"8080:%s\"", p, box)
+		}
+		ports = append(ports, host+":"+box)
+	}
+	return ports, nil
 }
 
 // allocateOn reserves a box address in a network the way run does, so the box

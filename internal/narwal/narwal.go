@@ -105,6 +105,52 @@ func versionString() string {
 	return "narwal " + Version + " (akmesh, stage 1)"
 }
 
+// commandHelp is what "narwal CMD --help" prints: one line per command, in the
+// same words the main help uses.
+var commandHelp = map[string]string{
+	"pull":     "usage: narwal pull IMAGE",
+	"images":   "usage: narwal images [--format json]",
+	"load":     "usage: narwal load [-i FILE]",
+	"save":     "usage: narwal save IMAGE [-o FILE]",
+	"tag":      "usage: narwal tag SOURCE TARGET",
+	"inspect":  "usage: narwal inspect NAME|IMAGE",
+	"start":    "usage: narwal start NAME",
+	"restart":  "usage: narwal restart NAME",
+	"run":      "usage: narwal run [flags] IMAGE [ARGS...]  (narwal --help lists the flags)",
+	"build":    "usage: narwal build [-t NAME] [-f DOCKERFILE] [--net MODE] [--build-arg K=V] [CONTEXT]",
+	"ps":       "usage: narwal ps [--all] [--format json]",
+	"cp":       "usage: narwal cp SRC DST",
+	"exec":     "usage: narwal exec [-i] [-e K=V] [-u USER] NAME CMD [ARGS...]",
+	"logs":     "usage: narwal logs NAME",
+	"stop":     "usage: narwal stop [-f] NAME...",
+	"rm":       "usage: narwal rm [-f] [-v] NAME...",
+	"rmi":      "usage: narwal rmi IMAGE",
+	"version":  "usage: narwal version [--format json]",
+	"cache":    "usage: narwal cache ls | prune [MiB]",
+	"compose":  "usage: narwal compose [-f FILE] config | up [-d] [--no-build] | down | ps [--format=json]",
+	"network":  "usage: narwal network ls | create NAME [--subnet CIDR] | rm NAME",
+	"net-init": "usage: narwal net-init [--net NAME] [--subnet CIDR] [--egress]",
+	"net-down": "usage: narwal net-down [--net NAME]",
+}
+
+// wantsHelp is the one check every subcommand shares: -h or --help as the first
+// argument prints that command's line and exits 0, the way docker does it.
+func wantsHelp(args []string) bool {
+	return len(args) > 0 && (args[0] == "-h" || args[0] == "--help")
+}
+
+// onlyWords refuses flags for a command that has none. The caller has already
+// answered -h/--help, so anything else with a dash is a mistake, not a name.
+func onlyWords(verb string, args []string, stderr *os.File) bool {
+	for _, a := range args {
+		if len(a) > 1 && strings.HasPrefix(a, "-") {
+			fmt.Fprintf(stderr, "narwal %s: unknown flag %q (narwal %s --help)\n", verb, a, verb)
+			return false
+		}
+	}
+	return true
+}
+
 // Run is the entry point the akmesh binary reaches for "narwal".
 func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
@@ -112,6 +158,12 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 		return 0
 	}
 	sub, rest := args[0], args[1:]
+	if wantsHelp(rest) {
+		if h, ok := commandHelp[sub]; ok {
+			fmt.Fprintln(stdout, h)
+			return 0
+		}
+	}
 	switch sub {
 	case "pull":
 		return runPull(rest, stdout, stderr)
@@ -128,7 +180,7 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 	case "rm":
 		return runStop(rest, stdout, stderr, true)
 	case "version":
-		return runVersion(rest, stdout)
+		return runVersion(rest, stdout, stderr)
 	case "tag":
 		return runTag(rest, stdout, stderr)
 	case "inspect":

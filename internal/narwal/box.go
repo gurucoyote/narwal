@@ -63,6 +63,9 @@ func runPS(args []string, stdout, stderr *os.File) int {
 			jsonOut = args[i] == "json"
 		case strings.HasPrefix(a, "--format="):
 			jsonOut = strings.TrimPrefix(a, "--format=") == "json"
+		case len(a) > 1 && strings.HasPrefix(a, "-"):
+			fmt.Fprintf(stderr, "narwal ps: unknown flag %q (narwal ps --help)\n", a)
+			return 2
 		}
 	}
 	entries, err := psEntries(all, time.Now())
@@ -106,6 +109,9 @@ func runImages(args []string, stdout, stderr *os.File) int {
 			jsonOut = args[i] == "json"
 		case strings.HasPrefix(a, "--format="):
 			jsonOut = strings.TrimPrefix(a, "--format=") == "json"
+		case len(a) > 1 && strings.HasPrefix(a, "-"):
+			fmt.Fprintf(stderr, "narwal images: unknown flag %q (narwal images --help)\n", a)
+			return 2
 		}
 	}
 	entries, err := imageEntries()
@@ -136,6 +142,9 @@ func intErr(err error) int {
 
 // runLogs prints what the box wrote.
 func runLogs(args []string, stdout, stderr *os.File) int {
+	if !onlyWords("logs", args, stderr) {
+		return 2
+	}
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, "narwal logs: name a box")
 		return 2
