@@ -160,7 +160,7 @@ func runComposeUp(project *composeProject, source string, force, noBuild, orphan
 			started[name] = box
 		}
 		if hc := project.Services[name].Healthcheck; hc != nil && len(hc.Test) > 0 && !hc.Disable {
-			if runHealthTest(box, hc, stdout, stderr) {
+			if runHealthTest(box, hc) {
 				fmt.Fprintf(stdout, "%s healthy\n", name)
 				health[name] = "healthy"
 			} else {
@@ -178,7 +178,7 @@ func runComposeUp(project *composeProject, source string, force, noBuild, orphan
 		if hc == nil || len(hc.Test) == 0 || hc.Disable {
 			continue
 		}
-		if runHealthTest(started[name], hc, stdout, stderr) {
+		if runHealthTest(started[name], hc) {
 			health[name] = "healthy"
 		} else {
 			health[name] = "unhealthy"
@@ -565,7 +565,7 @@ func (ctx *composeRun) savePartial(started, health map[string]string) {
 		if hc == nil || len(hc.Test) == 0 || hc.Disable {
 			continue
 		}
-		if runHealthTest(box, hc, os.Stdout, os.Stderr) {
+		if runHealthTest(box, hc) {
 			health[svc] = "healthy"
 		} else {
 			health[svc] = "unhealthy"
@@ -690,7 +690,7 @@ func runComposePs(project *composeProject, profiles []string, format string, std
 					// looking healthy (measured 06.12.2026, acmesh-o3rf). The
 					// state keeps the last stand of up, ps answers for now.
 					if hc := svc.Healthcheck; hc != nil && len(hc.Test) > 0 && !hc.Disable {
-						if runHealthTest(b, hc, stdout, stderr) {
+						if runHealthTest(b, hc) {
 							e.Health = "healthy"
 						} else {
 							e.Health = "unhealthy"
@@ -806,10 +806,18 @@ func runComposeExec(project *composeProject, service string, argv []string, stdi
 // trivial exec before its own command has run (measured 06.12.2026: api was
 // reported unhealthy while /tmp was still empty, and healthy a moment later),
 // so a single probe right after launch is a coin toss rather than a verdict.
-func runHealthTest(box string, hc *composeHealthcheck, stdout, stderr *os.File) bool {
+func runHealthTest(box string, hc *composeHealthcheck) bool {
 	if hc == nil || len(hc.Test) == 0 || hc.Disable {
 		return true
 	}
+	// The probe's own output goes nowhere: a healthcheck like redis-cli ping
+	// writes plain text, and that used to land in the middle of "ps
+	// --format=json" (measured 06.12.2026 with jq -s).
+	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		return false
+	}
+	defer devnull.Close()
 	// The box's init needs a moment before the root is in place; joining a
 	// namespace too early sees the host root (measured 05.12.2026: "cat
 	// /marke.txt: No such file" straight after up). Wait for the box to answer.
@@ -820,7 +828,7 @@ func runHealthTest(box string, hc *composeHealthcheck, stdout, stderr *os.File) 
 		if err != nil || !boxAlive(st.PID) {
 			break
 		}
-		if code := runExec([]string{box, "true"}, nil, stdout, stderr); code == 0 {
+		if code := runExec([]string{box, "true"}, nil, devnull, devnull); code == 0 {
 			ready = true
 			break
 		}
@@ -838,7 +846,7 @@ func runHealthTest(box string, hc *composeHealthcheck, stdout, stderr *os.File) 
 		args = append(args, hc.Test...)
 	}
 	for attempt := 1; attempt <= healthProbes; attempt++ {
-		if runExec(args, nil, stdout, stderr) == 0 {
+		if runExec(args, nil, devnull, devnull) == 0 {
 			return true
 		}
 		if attempt < healthProbes {
@@ -885,7 +893,7 @@ func waitHealthy(box string, hc *composeHealthcheck, stdout, stderr *os.File) er
 			return fmt.Errorf("health check did not pass within %s (%d attempts)", timeout, attempts)
 		}
 		attempts++
-		if runHealthTest(box, hc, stdout, stderr) {
+		if runHealthTest(box, hc) {
 			return nil
 		}
 		if attempts > retries {
