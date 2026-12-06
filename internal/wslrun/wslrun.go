@@ -10,6 +10,7 @@ package wslrun
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -51,10 +52,12 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 	if code != 0 {
 		return code
 	}
-	if code := ensureAkmesh(cmd, distro, stderr); code != 0 {
+	if code := ensureNarwal(cmd, distro, stderr); code != 0 {
 		return code
 	}
-	argv := []string{"/bin/narwal", cmd}
+	// The program is /bin/narwal itself, so the first word is the subcommand.
+	// cmd only names the caller in messages; it is this binary's own name.
+	argv := []string{"/bin/narwal"}
 	for _, a := range args {
 		argv = append(argv, translate(a, distro))
 	}
@@ -68,7 +71,7 @@ func refuseInteractive(cmd string, args []string, stderr *os.File) (int, bool) {
 	for _, a := range args {
 		if a == "-it" || a == "-ti" || a == "--interactive" || a == "-t" || a == "--tty" {
 			fmt.Fprintf(stderr, "%s: %s needs a terminal, and handing one through wsl.exe is not measured yet\n", cmd, a)
-			fmt.Fprintf(stderr, "%s: run the box without %s, or start it inside the distribution: wsl -d %s\n", cmd, a, distroNameHint())
+			fmt.Fprintf(stderr, "%s: run the box without %s, or start it inside the distribution: wsl -d %s --exec /bin/narwal\n", cmd, a, distroNameHint())
 			return 2, true
 		}
 	}
@@ -120,10 +123,12 @@ func pickDistro(cmd string, args []string, stdin, stdout, stderr *os.File) (stri
 	return distro, 0
 }
 
-// ensureAkmesh checks that the distribution carries the Linux side of this binary.
+// ensureNarwal checks that the distribution carries the Linux side of this binary.
 // Without it there is nothing to hand the call to, whatever else is installed.
-func ensureAkmesh(cmd, distro string, stderr *os.File) int {
-	if code := wsl.Run(distro, "root", []string{"test", "-x", "/bin/narwal"}, nil, os.Stdout, stderr); code != 0 {
+// The probe runs the binary rather than asking a shell about it: a distribution
+// made from this binary has no shell, and "test" would need one.
+func ensureNarwal(cmd, distro string, stderr *os.File) int {
+	if code := wsl.Run(distro, "root", []string{"/bin/narwal", "version"}, nil, io.Discard, io.Discard); code != 0 {
 		fmt.Fprintf(stderr, "%s: %s has no /bin/narwal; it is not the narwal distribution\n", cmd, distro)
 		fmt.Fprintf(stderr, "%s: create one with narwal wsl-init, or rebuild the image with scripts/make-wsl-image.sh\n", cmd)
 		return 1

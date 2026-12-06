@@ -54,18 +54,18 @@ func TestInteractiveRefused(t *testing.T) {
 }
 
 // stubWsl answers the calls the decision tree makes.
-func stubWsl(t *testing.T, registered string, hasAkmesh bool) {
+func stubWsl(t *testing.T, registered string, hasNarwal bool) {
 	t.Helper()
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "wsl.exe")
 	narwalTest := "exit 1"
-	if hasAkmesh {
+	if hasNarwal {
 		narwalTest = "exit 0"
 	}
 	script := "#!/bin/sh\n" +
 		"case \"$1\" in\n" +
 		"-l) if [ \"$2\" = \"-v\" ]; then printf '  NAME  STATE  VERSION\\n  " + registered + "  Stopped  2\\n'; else printf '" + registered + "\\n'; fi;;\n" +
-		"-d) if [ \"$6\" = \"test\" ]; then " + narwalTest + "; fi;;\n" +
+		"-d) if [ \"$5\" = \"--exec\" ] && [ \"$7\" = \"version\" ]; then " + narwalTest + "; fi;;\n" +
 		"esac\n"
 	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -115,8 +115,8 @@ func TestNoWslAtAll(t *testing.T) {
 	}
 }
 
-// TestDistributionWithoutAkmesh: a distribution that is not ours cannot run boxes.
-func TestDistributionWithoutAkmesh(t *testing.T) {
+// TestDistributionWithoutNarwal: a distribution that is not ours cannot run boxes.
+func TestDistributionWithoutNarwal(t *testing.T) {
 	stubWsl(t, "narwal", false)
 	out, err := os.CreateTemp(t.TempDir(), "out")
 	if err != nil {

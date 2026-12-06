@@ -56,7 +56,7 @@ func TestInitImportsThenWritesConf(t *testing.T) {
 	}
 	logged := readCalls(t, calls)
 	importAt := strings.Index(logged, "--import narwal")
-	confAt := strings.Index(logged, "-d narwal -u root -- /bin/narwal wslconf --user narwal --hostname akbox")
+	confAt := strings.Index(logged, "-d narwal -u root --exec /bin/narwal wslconf --user narwal --hostname akbox")
 	termAt := strings.Index(logged, "--terminate narwal")
 	if importAt < 0 || confAt < 0 || termAt < 0 {
 		t.Fatalf("a step is missing: %q", logged)

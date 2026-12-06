@@ -182,7 +182,10 @@ func listOrNone(names []string) string {
 // Run starts a command inside a distribution and hands the three streams through.
 // The exit code is the one the Linux side ended with.
 func Run(distro, user string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	argv := []string{"-d", distro, "-u", user, "--"}
+	// --exec starts the program itself, with the arguments as they are. The
+	// "--" form would hand the whole line to /bin/sh -c first, which is why a
+	// distribution needs a shell at all; this form needs none.
+	argv := []string{"-d", distro, "-u", user, "--exec"}
 	argv = append(argv, args...)
 	return run(argv, stdin, stdout, stderr)
 }

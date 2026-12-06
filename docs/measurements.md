@@ -767,3 +767,43 @@ CGO_ENABLED=0 GOOS=windows go build -trimpath -ldflags "-s -w" -> 2,5 MB.
 Beim Bau zu beachten: Linux-Binary statisch (CGO_ENABLED=0), sonst fehlt der
 musl-Lader im Rootfs (`chroot: can't execute /bin/narwal`), und das tgz
 ausdruecklich aus den genannten Pfaden packen, nie aus dem Home.
+
+## narwal: eine Distro ohne Shell, und WSL faengt jede Zeile in sh -c (07.12.2026)
+
+Frage war, ob WSL eine echte sh braucht oder ob das Binary allein reicht. Antwort:
+WSL braucht fuer den Aufrufweg mit `--` eine funktionierende sh, fuer `--exec`
+keine. Beides gemessen, mit einer Attrappe (/bin/sh = kleines Go-Programm, das
+seine Argumente auf stderr schreibt):
+
+- Attrappe als /bin/sh: `wsl -d X -u root -- /bin/narwal version` ruft sie mit
+  `["/bin/sh" "-c" "/bin/narwal version"]`; `wsl -d X -u root` (ohne Kommando)
+  mit `["-sh"]`. WSL setzt also selbst sh -c davor, immer.
+- Ein Rootfs ohne sh startet gar nichts: `execvpe(/bin/sh) failed`.
+- `wsl -d X -u root --exec /bin/narwal version` (und `-e`) startet das Programm
+  direkt, ohne Shell, exit 0.
+
+Umgestellt: internal/wsl.Run nutzt jetzt `--exec` statt `--`, und wslruns Pruefung
+"ist das unsere Distro" startet `/bin/narwal version` statt `test -x /bin/narwal`
+(test ist ein eigenes Programm und fehlte im Rootfs).
+
+Gemessen mit einem Rootfs aus nur: /bin/narwal (statisch), /etc/passwd, /etc/group,
+/etc/resolv.conf, /etc/ssl/certs/ca-certificates.crt, leere Verzeichnisse
+/proc /dev /tmp /root. Keine Shell, kein busybox, tgz 3,7 MB.
+`narwal.exe wsl-init --name narwal --dir ... --tar ... --user narwal` lief durch
+(wslconf im neuen System), danach:
+
+- `narwal.exe version` -> `narwal 0.1.0` (durch die Route nach /bin/narwal)
+- `narwal.exe ps` -> Kopfzeile
+- `narwal.exe run --rm --net host alpine echo ohne-sh` -> zieht alpine, entpackt,
+  Box gibt `ohne-sh` aus. Eine Box in einer WSL-Distro ohne jede Shell.
+- `narwal.exe wsl-delete --name narwal --yes` -> "narwal is gone"
+
+Laerm, nicht behoben: `wsl: Processing /etc/fstab with mount -a failed` und
+`Failed to mount C:\` je Start - die Distro hat kein mount und keine fstab;
+Automount von C: bleibt erwuenscht, weil narwal Windows-Pfade nach /mnt/c
+uebersetzt. `wsl -d narwal` ohne Kommando und ohne --exec funktioniert nicht; das
+ist die Grenze einer Distro ohne Shell und steht so in der Doku.
+
+Nebenbei gefunden: wslrun gab `/bin/narwal <cmd> <args>` weiter, in akmesh richtig
+(das Programmpaket braucht seinen Werkzeugnamen), fuer narwal.exe falsch - es
+startete `narwal narwal ps`. Jetzt geht nur noch der Unterbefehl hinein.

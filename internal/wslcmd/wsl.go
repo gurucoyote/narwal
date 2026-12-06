@@ -229,7 +229,7 @@ Windows, that file wants:
 [wsl2]
 localhostForwarding=true
 
-narwal changes no file there. Windows reaches %s with: wsl -d %s
+narwal changes no file there. Windows reaches %s with: wsl -d %s --exec /bin/narwal ps
 `, o.name, o.name, o.name)
 	return 0
 }

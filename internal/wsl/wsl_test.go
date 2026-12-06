@@ -109,7 +109,7 @@ func TestRunPassesThrough(t *testing.T) {
 		t.Fatalf("exit %d, stderr %q", code, errb.String())
 	}
 	logged := readCalls(t, calls)
-	if !strings.Contains(logged, "-d narwal -u root -- /bin/narwal narwal ps") {
+	if !strings.Contains(logged, "-d narwal -u root --exec /bin/narwal narwal ps") {
 		t.Fatalf("call: %q", logged)
 	}
 }
