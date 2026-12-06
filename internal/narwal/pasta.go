@@ -151,8 +151,12 @@ func stopPasta(dir string, stderr *os.File) {
 	if err != nil {
 		return
 	}
-	if proc, err := os.FindProcess(pid); err == nil {
-		proc.Signal(os.Interrupt)
+	// Only a live pasta gets the signal: a recycled pid is not ours.
+	if comm, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "comm")); err == nil &&
+		strings.TrimSpace(string(comm)) == "pasta" {
+		if proc, err := os.FindProcess(pid); err == nil {
+			proc.Signal(os.Interrupt)
+		}
 	}
 	os.Remove(filepath.Join(dir, "pasta.pid"))
 }

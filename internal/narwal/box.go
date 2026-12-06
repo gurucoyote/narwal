@@ -153,6 +153,26 @@ func runLogs(args []string, stdout, stderr *os.File) int {
 	return 0
 }
 
+// boxIsProcess reports whether pid is still the process this box directory
+// started. A pid alone proves nothing: the kernel hands numbers out again, and
+// signalling a recycled pid hits a stranger. The box's init carries its own
+// directory in argv, so the command line is the identity check.
+func boxIsProcess(pid int, dir string) bool {
+	if pid <= 0 {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+	if err != nil {
+		return false
+	}
+	for _, arg := range strings.Split(string(b), "\x00") {
+		if arg == dir {
+			return true
+		}
+	}
+	return false
+}
+
 // runStop ends a box: SIGTERM to the box's PID 1, a moment to go away, then
 // SIGKILL. With remove it also forgets the directory.
 func runStop(args []string, stdout, stderr *os.File, remove bool) int {
@@ -167,7 +187,10 @@ func runStop(args []string, stdout, stderr *os.File, remove bool) int {
 		fmt.Fprintf(stderr, "narwal: no box named %q\n", name)
 		return 1
 	}
-	if boxAlive(st.PID) {
+	// A box that already wrote its exit code is done; its pid may belong to
+	// something else by now, so nothing gets signalled.
+	_, finished := readExitCode(dir)
+	if !finished && boxAlive(st.PID) && boxIsProcess(st.PID, dir) {
 		syscall.Kill(st.PID, syscall.SIGTERM)
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
