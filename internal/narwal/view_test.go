@@ -316,3 +316,22 @@ func TestRunRejectsWhatItCannotDo(t *testing.T) {
 		})
 	}
 }
+
+// portsText is what docker ps prints in the PORTS column; the form matters
+// because an agent reads the column, not the spec file.
+func TestPortsText(t *testing.T) {
+	cases := []struct {
+		in   []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"8080:80"}, "0.0.0.0:8080->80/tcp"},
+		{[]string{"18082:80", "5353:53"}, "0.0.0.0:18082->80/tcp,0.0.0.0:5353->53/tcp"},
+		{[]string{"kaputt"}, ""},
+	}
+	for _, c := range cases {
+		if got := portsText(c.in); got != c.want {
+			t.Errorf("portsText(%v) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}

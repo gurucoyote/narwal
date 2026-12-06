@@ -131,6 +131,23 @@ func mountsText(ms []mountSpec) string {
 	return strings.Join(parts, ",")
 }
 
+// portsText prints published ports the way docker ps does: "0.0.0.0:8080->80/tcp".
+// A port this tool cannot parse is left out rather than printed half-formed.
+func portsText(ports []string) string {
+	parts := make([]string, 0, len(ports))
+	for _, p := range ports {
+		ip, hostPort, boxPort, proto, err := splitPort(p)
+		if err != nil {
+			continue
+		}
+		if ip == "" {
+			ip = "0.0.0.0"
+		}
+		parts = append(parts, ip+":"+hostPort+"->"+boxPort+"/"+proto)
+	}
+	return strings.Join(parts, ",")
+}
+
 func readSpecOf(dir string) (runSpec, bool) {
 	b, err := os.ReadFile(filepath.Join(dir, "spec.json"))
 	if err != nil {
@@ -183,7 +200,7 @@ func psEntries(all bool, now time.Time) ([]psEntry, error) {
 			RunningFor: runningFor,
 			State:      state,
 			Status:     status,
-			Ports:      "",
+			Ports:      portsText(spec.Ports),
 			Mounts:     mountsText(spec.Mounts),
 			Networks:   netName(spec.Net),
 			Labels:     "",

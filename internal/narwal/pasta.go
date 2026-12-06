@@ -86,8 +86,8 @@ func pastaArgs(path string, pid int, ports []string) ([]string, error) {
 	if os.Getenv("AKMESH_PASTA_DEBUG") == "1" {
 		args = append(args, "--debug")
 	}
-	// ports stays empty for now; -p is refused in run.go until pasta delivers a
-	// connection into the box (acmesh-vapx).
+	// ports leave as -t/-u; the comment that used to stand here claimed the
+	// opposite and was wrong since the mapping landed (narwal-zc2).
 	for _, spec := range ports {
 		_, hostPort, boxPort, proto, err := splitPort(spec)
 		if err != nil {
