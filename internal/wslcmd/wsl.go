@@ -124,6 +124,13 @@ func parse(args []string, o *options) error {
 	return nil
 }
 
+// embeddedTar is the rootfs this program carries, if the program carries one.
+// wsl-init writes it out and imports it when no --tar is named.
+var embeddedTar []byte
+
+// SetEmbeddedTar is called once by the program's init, before any command runs.
+func SetEmbeddedTar(b []byte) { embeddedTar = b }
+
 // Init registers the distribution from a rootfs tar and writes its wsl.conf.
 func Init(args []string, stdout, stderr io.Writer) int {
 	var o options
@@ -158,6 +165,24 @@ func Init(args []string, stdout, stderr io.Writer) int {
 	}
 
 	tar := o.tar
+	if tar == "" && len(embeddedTar) > 0 {
+		// wsl.exe reads the tar by name, so the copy has to sit on disk for the
+		// length of the import; 3,7 MB, written where Windows puts temp files.
+		f, err := os.CreateTemp("", "narwal-wsl-*.tar")
+		if err != nil {
+			fmt.Fprintf(stderr, "wsl-init: %v\n", err)
+			return 1
+		}
+		if _, err := f.Write(embeddedTar); err != nil {
+			f.Close()
+			os.Remove(f.Name())
+			fmt.Fprintf(stderr, "wsl-init: %v\n", err)
+			return 1
+		}
+		f.Close()
+		tar = f.Name()
+		defer os.Remove(tar)
+	}
 	if tar == "" {
 		exe, err := os.Executable()
 		if err != nil {

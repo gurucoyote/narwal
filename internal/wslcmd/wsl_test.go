@@ -18,6 +18,7 @@ func stub(t *testing.T, registered string) (calls string) {
 	exe := filepath.Join(dir, "wsl.exe")
 	script := "#!/bin/sh\n" +
 		"echo \"$@\" >> " + calls + "\n" +
+		"if [ \"$1\" = \"--import\" ]; then cat \"$4\" > " + calls + ".tar; fi\n" +
 		"case \"$1\" in\n" +
 		"-l) if [ \"$2\" = \"-v\" ]; then printf '  NAME  STATE  VERSION\\n  " + registered + "  Stopped  2\\n'; else printf '" + registered + "\\n'; fi;;\n" +
 		"esac\n"
@@ -177,6 +178,42 @@ func TestHelpDoesNotCallWsl(t *testing.T) {
 		var out, errb bytes.Buffer
 		if code := fn([]string{"--help"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "usage:") {
 			t.Fatalf("%s --help: exit %d, out %q", name, code, out.String())
+		}
+	}
+}
+
+// TestInitUsesEmbeddedTar: a binary that carries its rootfs writes it out for
+// the import and takes it away again, so wsl-init needs no file next to it.
+func TestInitUsesEmbeddedTar(t *testing.T) {
+	calls := stub(t, "Ubuntu-24.04")
+	dir := t.TempDir()
+	t.Setenv("LOCALAPPDATA", filepath.Join(dir, "local"))
+	SetEmbeddedTar([]byte("rootfs-from-embed"))
+	t.Cleanup(func() { SetEmbeddedTar(nil) })
+
+	var out, errb bytes.Buffer
+	code := Init(nil, &out, &errb)
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errb.String())
+	}
+	imported, err := os.ReadFile(calls + ".tar")
+	if err != nil {
+		t.Fatalf("no import happened: %v", err)
+	}
+	if string(imported) != "rootfs-from-embed" {
+		t.Fatalf("imported %q, want the embedded rootfs", imported)
+	}
+	logged := readCalls(t, calls)
+	for _, line := range strings.Split(strings.TrimSpace(logged), "\n") {
+		if !strings.HasPrefix(line, "--import ") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			t.Fatalf("unclear import line: %q", line)
+		}
+		if _, err := os.Stat(fields[3]); !os.IsNotExist(err) {
+			t.Fatalf("the written tar stays behind: %v", err)
 		}
 	}
 }

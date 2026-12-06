@@ -807,3 +807,32 @@ ist die Grenze einer Distro ohne Shell und steht so in der Doku.
 Nebenbei gefunden: wslrun gab `/bin/narwal <cmd> <args>` weiter, in akmesh richtig
 (das Programmpaket braucht seinen Werkzeugnamen), fuer narwal.exe falsch - es
 startete `narwal narwal ps`. Jetzt geht nur noch der Unterbefehl hinein.
+
+## narwal: ein narwal.exe, das sein Rootfs mitbringt (07.12.2026)
+
+scripts/make-narwal-distro.sh baut das Rootfs aus einer Scratch-Verzeichnis-Kopie:
+/bin/narwal (CGO_ENABLED=0, -trimpath, -s -w), /etc/passwd, /etc/group,
+/etc/shadow, /etc/ssl/certs/ca-certificates.crt, leere /proc /dev /tmp /root
+/home/narwal /var/tmp. Keine Shell, kein busybox. Gepackt mit
+`tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner`, also
+reproduzierbar.
+
+- Lauf 1 und Lauf 2: 3668500 Bytes, gleiche sha256 (54a78d19...). Der Bau ist
+  byte-gleich, solange das Binary gleich ist.
+- `--embed` legt dieselbe Datei nach cmd/narwal/distro/narwal-wsl.tgz; der Bau-Tag
+  narwal_distro bettet sie per go:embed ein. Ohne den Tag baut alles wie vorher,
+  und wsl-init verlangt --tar.
+- narwal.exe mit Einbettung: 6,1 MB (vorher 2,5 MB).
+- Am echten Ziel ueber Interop: `narwal.exe wsl-init --name narwal --dir ...`
+  ohne --tar -> Distro aus dem eingebetteten Rootfs angelegt, dann
+  `narwal.exe version` -> 0.1.0, `ps` -> Kopfzeile,
+  `run --rm --net host alpine echo eingebettet-ok` -> eingebettet-ok.
+  `wsl-delete --yes` -> "narwal is gone", Temp-Verzeichnis weg, wsl-list wieder
+  bei den vier vorhandenen Distros.
+- Test TestInitUsesEmbeddedTar: ohne eingebettetes Rootfs faellt Init auf die
+  Datei neben dem Programm zurueck und scheitert hier, mit Einbettung importiert
+  es den Inhalt und laesst die geschriebene Datei nicht liegen.
+
+Offen und ehrlich: das tar ist Bauausgabe und liegt nicht in git; ein Release muss
+`--embed` vor dem Windows-Bau laufen lassen. `wsl -d narwal` ohne Kommando hat
+keine Shell (by design, siehe Abschnitt "eine Distro ohne Shell").

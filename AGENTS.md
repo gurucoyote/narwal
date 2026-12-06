@@ -32,6 +32,10 @@ wsl.exe route from its own `cmd/narwal/wire_windows.go`.
   Windows side. `wsl-init`, `wsl-list`, `wsl-default`, `wsl-delete` and `wslconf`
   manage the WSL distribution the boxes run in; every other command on Windows is
   handed to `/bin/narwal` inside that distribution.
+- `scripts/make-narwal-distro.sh`: builds the rootfs tar a Windows binary carries
+  (static Linux binary, passwd, group, CA bundle, empty directories - no shell).
+  `--embed` puts it in `cmd/narwal/distro/`, where the `narwal_distro` build tag
+  expects it; the tar itself is build output and never tracked.
 - `docs/`: the design notes and the measurements that belong to narwal alone.
 
 ## Build, test, prove
