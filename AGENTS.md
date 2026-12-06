@@ -35,9 +35,11 @@ wsl.exe route from its own `cmd/narwal/wire_windows.go`.
     go build -o bin/narwal ./cmd/narwal
     go test ./...
 
-Tests run against the real kernel: they start boxes, so they need root and an
-`alpine` image in the store. A build is not a proof; a change is done when a
-test or a documented run exercised it, not when it compiles.
+`go test ./...` runs unit tests only: no root, no image, and that is what CI runs
+as an ordinary user. A build is not a proof; a change is done when a test or a
+documented run exercised it, not when it compiles. Runs that start real boxes
+need root and an `alpine` image in the store, and they are recorded in
+`docs/measurements.md` with the command that produced them.
 
 ## Rules that outrank convenience
 

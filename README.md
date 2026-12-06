@@ -26,8 +26,9 @@ exactly that); without a route the Windows build says so instead of pretending.
 
     go test ./...
 
-The tests start real boxes, so they need root and an `alpine` image in the
-store (`$NARWAL_ROOT`, by default `$HOME/.cache/narwal`).
+These are unit tests: they need neither root nor an image. Runs that start real
+boxes need both (`$NARWAL_ROOT`, by default `$HOME/.cache/narwal`) and are
+recorded in `docs/measurements.md`.
 
 ## Licence
 

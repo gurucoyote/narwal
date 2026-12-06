@@ -74,3 +74,25 @@ func TestCpReadFallsBackToTheImage(t *testing.T) {
 		t.Fatalf("a file the box wrote resolved to %q, want its upper layer", base)
 	}
 }
+
+// Pulling over http is for the host itself, not for a name that starts with
+// "localhost".
+func TestRegistryUsesHTTPOnlyForTheHostItself(t *testing.T) {
+	cases := []struct {
+		endpoint string
+		http     bool
+	}{
+		{"localhost", true},
+		{"localhost:5000", true},
+		{"127.0.0.1:5000", true},
+		{"[::1]:5000", true},
+		{"localhost.evil.com", false},
+		{"127.0.0.1.evil.com", false},
+		{"docker.io", false},
+	}
+	for _, c := range cases {
+		if got := isLoopbackEndpoint(c.endpoint); got != c.http {
+			t.Errorf("isLoopbackEndpoint(%q) = %v, want %v", c.endpoint, got, c.http)
+		}
+	}
+}

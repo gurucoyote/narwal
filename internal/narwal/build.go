@@ -520,6 +520,28 @@ func runInRootfs(rootfs string, argv []string, env []string, cwd, user, netMode 
 		Net:      netMode,
 		User:     user,
 	}
+	boxName := ""
+	if netMode == "boxnet" {
+		// The RUN step is a box like any other and needs an address from a
+		// network that exists; without one the first RUN failed with an empty
+		// interface name.
+		netName := defaultNetName
+		if _, err := os.Stat(netConfigPath(netName)); err != nil {
+			return "", done, fmt.Errorf("--net boxnet: no network %q is configured; run \"narwal net-init\" once as root", netName)
+		}
+		reconcileNet(netName)
+		boxName = "build-" + filepath.Base(dir)
+		ip, err := allocateOn(netName, boxName)
+		if err != nil {
+			return "", done, err
+		}
+		spec.NetName, spec.NetIP = netName, ip
+		// setupRoot mounts this file over /etc/hosts; an empty one keeps a
+		// build step from warning about a mount target that is not there.
+		if err := os.WriteFile(filepath.Join(dir, hostsFileName), nil, 0o644); err != nil {
+			return "", done, err
+		}
+	}
 	b, err := json.Marshal(spec)
 	if err != nil {
 		return "", done, err
@@ -530,7 +552,7 @@ func runInRootfs(rootfs string, argv []string, env []string, cwd, user, netMode 
 	// autoRM stays off on purpose: the overlay's upper directory is what the RUN
 	// step produced, and removing the box directory would throw it away before it
 	// is merged (measured: /app/stamp.txt was missing from the built image).
-	code := launch(dir, "", "", netMode, spec.Argv, false, false, "", true, stdin, stdout, stderr)
+	code := launch(dir, boxName, "", netMode, spec.Argv, false, false, "", true, stdin, stdout, stderr)
 	upper = filepath.Join(dir, "upper")
 	if err := applyUpper(upper, rootfs); err != nil {
 		return upper, done, fmt.Errorf("collect what RUN wrote: %w", err)

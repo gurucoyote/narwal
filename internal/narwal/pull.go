@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -33,10 +34,28 @@ func newRegistry(r ref) *registry {
 
 func (g *registry) url(path string) string {
 	scheme := "https"
-	if host := g.ref.endpoint(); strings.HasPrefix(host, "localhost") || strings.Contains(host, "127.0.0.1") {
+	if isLoopbackEndpoint(g.ref.endpoint()) {
 		scheme = "http"
 	}
 	return scheme + "://" + g.ref.endpoint() + path
+}
+
+// isLoopbackEndpoint answers for the host itself, not for anything that merely
+// starts with it: "localhost.evil.com" is a name on the internet, and pulling
+// it over http because of the prefix is a downgrade nobody asked for.
+func isLoopbackEndpoint(endpoint string) bool {
+	host := endpoint
+	if h, _, err := net.SplitHostPort(endpoint); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if host == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
 }
 
 // do sends a request, asks for a token on the first 401 and retries once.
