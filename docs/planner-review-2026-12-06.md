@@ -198,6 +198,6 @@ Die Messungen stehen in docs/measurements.md, die Abschnitte nennen den Befehl.
   boxnet verdrahtet, README und AGENTS sagen, was die Tests brauchen.
 
 Nebenbei gefunden und ebenfalls geschlossen: narwal-2xf (exec lief als root,
-50ee88e), narwal-n7a (rm ohne -f, e9528f0), narwal-mcp (49a-Vergleich mit
+50ee88e), narwal-n7a (rm ohne -f, e9528f0), narwal-mcp (Vergleich mit
 docker: Step-Zeilen, Tag ersetzen, EXPOSE und LABEL, f56e0d8) und narwal-gcm
 (Ausgabeform bleibt, 649d71d).
