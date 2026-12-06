@@ -686,6 +686,9 @@ Ausgabeform
   als Satz hier statt als Nachbau).
 - narwal kennt keine Image-ID je Schritt ("--> e082da4cd1cf" bei podman); die
   Kette wird gehasht, nicht pro Schritt veroeffentlicht.
+- Entschieden (06.12.2026): die Abweichung bleibt. narwal druckt die Zeilen von
+  podman und altem docker; die BuildKit-Form mit Fortschritts- und Exportzeilen
+  waere ein eigener Nachbau, und niemand scriptet gegen diese Zeilen.
 
 Zeiten, gleiches Projekt, gleicher Rechner
 - narwal --no-cache 0,35 s; narwal mit Cache 0,07 s.
