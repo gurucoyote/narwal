@@ -344,6 +344,12 @@ func imageEnv(base, extra []string) []string {
 }
 
 func parseMount(v string) (mountSpec, error) {
+	return parseMountIn(v, "")
+}
+
+// parseMountIn is parseMount with a base for relative sources: "-v" uses the
+// shell's directory (base ""), compose uses the directory of its file.
+func parseMountIn(v, base string) (mountSpec, error) {
 	parts := strings.Split(v, ":")
 	if len(parts) < 2 || len(parts) > 3 {
 		return mountSpec{}, fmt.Errorf("-v %q: expected SRC:DST[:ro]", v)
@@ -353,6 +359,9 @@ func parseMount(v string) (mountSpec, error) {
 		return mountSpec{}, fmt.Errorf("-v %q: last field is ro or nothing", v)
 	} else if len(parts) == 3 {
 		m.ReadOnly = true
+	}
+	if base != "" && !filepath.IsAbs(m.Src) {
+		m.Src = filepath.Join(base, m.Src)
 	}
 	abs, err := filepath.Abs(m.Src)
 	if err != nil {
@@ -648,7 +657,13 @@ func bindInto(newroot string, m mountSpec) error {
 		if err := os.MkdirAll(dst, 0o755); err != nil {
 			return err
 		}
-		return unix.Mount(m.Src, dst, "", unix.MS_BIND|unix.MS_REC, "")
+		if err := unix.Mount(m.Src, dst, "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
+			return err
+		}
+		if m.ReadOnly {
+			return remountReadOnly(dst)
+		}
+		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
@@ -661,6 +676,20 @@ func bindInto(newroot string, m mountSpec) error {
 		f.Close()
 	}
 	return bindFile(m.Src, dst, m.ReadOnly)
+}
+
+// remountReadOnly turns a finished bind mount into a read-only one. The
+// recursive remount keeps the flag on submounts; kernels before 5.12 refuse it,
+// so the plain remount is the fallback.
+func remountReadOnly(dst string) error {
+	err := unix.Mount("", dst, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY|unix.MS_REC, "")
+	if err == nil {
+		return nil
+	}
+	if err := unix.Mount("", dst, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY, ""); err != nil {
+		return fmt.Errorf("remount %s read-only: %w", dst, err)
+	}
+	return nil
 }
 
 func bindFile(src, dst string, readOnly bool) error {

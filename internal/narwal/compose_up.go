@@ -35,6 +35,20 @@ type composeRun struct {
 	ownsNetwork bool
 }
 
+// composeMounts turns the volume list of a service into mount specs, with the
+// compose file's directory as the base for relative sources.
+func composeMounts(vols []string, base string) ([]mountSpec, error) {
+	out := make([]mountSpec, 0, len(vols))
+	for _, v := range vols {
+		m, err := parseMountIn(v, base)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
 // runComposeUp brings a project up: one network, then the services in
 // depends_on order. Everything that fails is reported and leaves the rest
 // running only when --force was given.
@@ -276,17 +290,12 @@ func (ctx *composeRun) startService(name string, force, noBuild bool, stdout, st
 	if host == "" {
 		host = name
 	}
-	var mounts []mountSpec
-	for _, v := range svc.Volumes {
-		src, dst, ok := strings.Cut(v, ":")
-		if !ok {
-			continue
-		}
-		abs, err := filepath.Abs(src)
-		if err != nil {
-			return "", err
-		}
-		mounts = append(mounts, mountSpec{Src: abs, Dst: dst})
+	// Volume sources are relative to the compose file, not to the shell that
+	// runs narwal, and ":ro" has to survive the trip (measured: the old
+	// strings.Cut left the target as "/data:ro" and the flag behind).
+	mounts, err := composeMounts(svc.Volumes, ctx.source)
+	if err != nil {
+		return "", err
 	}
 	var ports []string
 	for _, p := range svc.Ports {
