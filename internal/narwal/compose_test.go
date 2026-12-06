@@ -154,6 +154,65 @@ func TestRestartPolicy(t *testing.T) {
 	}
 }
 
+// An up that aborts on an unhealthy dependency has to leave a state behind:
+// the boxes it started keep running, and down can only stop what it finds in
+// the state (measured 06.12.2026, see docs/narwal-compose-dogfood.md).
+func TestSavePartialKeepsRunningBoxes(t *testing.T) {
+	t.Setenv("NARWAL_ROOT", t.TempDir())
+	proj := &composeProject{Name: "demo", Services: map[string]composeService{
+		"db":    {},
+		"cache": {},
+		"api":   {},
+	}}
+	// An earlier up left db behind; the aborted run started cache.
+	if err := saveComposeState(composeUpState{
+		Project: "demo",
+		Started: map[string]string{"db": "db"},
+		Health:  map[string]string{"db": "healthy"},
+	}); err != nil {
+		t.Fatalf("saveComposeState: %v", err)
+	}
+	ctx := &composeRun{project: proj, source: "/tmp/demo"}
+	ctx.savePartial(map[string]string{"cache": "cache"}, map[string]string{"cache": "unhealthy"})
+
+	st, err := loadComposeState("demo")
+	if err != nil {
+		t.Fatalf("loadComposeState: %v", err)
+	}
+	for svc, box := range map[string]string{"db": "db", "cache": "cache"} {
+		if st.Started[svc] != box {
+			t.Errorf("started[%s] = %q, want %q (state: %#v)", svc, st.Started[svc], box, st.Started)
+		}
+	}
+	if st.Health["db"] != "healthy" || st.Health["cache"] != "unhealthy" {
+		t.Errorf("health = %#v", st.Health)
+	}
+	if st.File != "/tmp/demo" {
+		t.Errorf("file = %q", st.File)
+	}
+	if len(st.Started) != 2 {
+		t.Errorf("started has %d entries, want 2: %#v", len(st.Started), st.Started)
+	}
+}
+
+// The current run wins over the old state, or a restart would leave the box
+// name of a previous run in place.
+func TestMergeEntriesCurrentWins(t *testing.T) {
+	got := mergeEntries(
+		map[string]string{"db": "alter-kasten", "cache": "cache"},
+		map[string]string{"db": "db"},
+	)
+	want := map[string]string{"db": "db", "cache": "cache"}
+	if len(got) != len(want) {
+		t.Fatalf("mergeEntries = %#v", got)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("[%s] = %q, want %q", k, got[k], v)
+		}
+	}
+}
+
 // deploy is cluster placement: the file is refused with the pointer to docker,
 // not with a yaml error about an unknown field.
 func TestDeployIsRefused(t *testing.T) {

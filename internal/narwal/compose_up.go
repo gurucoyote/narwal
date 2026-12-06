@@ -74,6 +74,7 @@ func runComposeUp(project *composeProject, source string, force, noBuild, orphan
 		// does, and the state file is rewritten below.
 	}
 	started := map[string]string{}
+	health := map[string]string{}
 	for _, name := range order {
 		// A depends_on with a condition is checked before this service starts:
 		// service_started is the default, service_healthy waits until the
@@ -85,19 +86,23 @@ func runComposeUp(project *composeProject, source string, force, noBuild, orphan
 			case "service_healthy":
 				if depSvc.Healthcheck == nil {
 					fmt.Fprintf(stderr, "narwal compose: service %q waits for %q to be healthy, but %q declares no healthcheck\n", name, dep, dep)
+					ctx.savePartial(started, health)
 					return 1
 				}
 				box := started[dep]
 				if box == "" {
 					fmt.Fprintf(stderr, "narwal compose: %q is not started yet but %q needs it healthy\n", dep, name)
+					ctx.savePartial(started, health)
 					return 1
 				}
 				if err := waitHealthy(box, depSvc.Healthcheck, stdout, stderr); err != nil {
 					fmt.Fprintf(stderr, "narwal compose: service %q: %v\n", dep, err)
+					ctx.savePartial(started, health)
 					return 1
 				}
 			default:
 				fmt.Fprintf(stderr, "narwal compose: service %q: unknown depends_on condition %q\n", name, cond)
+				ctx.savePartial(started, health)
 				return 1
 			}
 		}
@@ -107,14 +112,7 @@ func runComposeUp(project *composeProject, source string, force, noBuild, orphan
 			// Merge with what an earlier up left behind: overwriting the state
 			// with only this run's services would hide the running boxes from
 			// down (measured 05.12.2026: down afterwards found an empty state).
-			if old, err := loadComposeState(projectName(project)); err == nil && old != nil {
-				for k, v := range old.Started {
-					if _, ok := started[k]; !ok {
-						started[k] = v
-					}
-				}
-			}
-			saveComposeState(composeUpState{Project: projectName(project), File: source, Started: started, Networks: ctxNetworks(project), Time: time.Now()})
+			ctx.savePartial(started, health)
 			fmt.Fprintln(stderr, "narwal compose: the services that started are still running; down removes them")
 			return 1
 		}
@@ -149,25 +147,26 @@ func runComposeUp(project *composeProject, source string, force, noBuild, orphan
 		if hc := project.Services[name].Healthcheck; hc != nil && len(hc.Test) > 0 && !hc.Disable {
 			if runHealthTest(box, hc, stdout, stderr) {
 				fmt.Fprintf(stdout, "%s healthy\n", name)
+				health[name] = "healthy"
 			} else {
 				fmt.Fprintf(stdout, "%s starting\n", name)
+				health[name] = "unhealthy"
 			}
 		}
 	}
 	// The state is written after every service, so an aborted up still leaves
 	// down something to remove. A half up without a state file would leave
 	// boxes behind that nobody can find again.
-	state := composeUpState{Project: projectName(project), File: source, Started: started, Networks: ctxNetworks(project), Time: time.Now()}
+	state := composeUpState{Project: projectName(project), File: source, Started: started, Networks: ctxNetworks(project), Health: health, Time: time.Now()}
 	for _, name := range order {
-		if hc := project.Services[name].Healthcheck; hc != nil && len(hc.Test) > 0 && !hc.Disable {
-			if state.Health == nil {
-				state.Health = map[string]string{}
-			}
-			if runHealthTest(started[name], hc, stdout, stderr) {
-				state.Health[name] = "healthy"
-			} else {
-				state.Health[name] = "unhealthy"
-			}
+		hc := project.Services[name].Healthcheck
+		if hc == nil || len(hc.Test) == 0 || hc.Disable {
+			continue
+		}
+		if runHealthTest(started[name], hc, stdout, stderr) {
+			health[name] = "healthy"
+		} else {
+			health[name] = "unhealthy"
 		}
 	}
 	if err := saveComposeState(state); err != nil {
@@ -496,6 +495,54 @@ func saveComposeState(s composeUpState) error {
 	return os.WriteFile(composeStatePath(s.Project), append(b, '\n'), 0o644)
 }
 
+// savePartial writes what an aborted up already started. Without it the boxes
+// run with nobody able to find them: compose ps reports "created" and compose
+// down answers "this project is not up" while the services keep running
+// (measured 06.12.2026, see docs/narwal-compose-dogfood.md).
+func (ctx *composeRun) savePartial(started, health map[string]string) {
+	// The health recorded during the loop is a snapshot from the moment each
+	// service started; a service measured before it was ready would be written
+	// as unhealthy although it has since become healthy. Measure once more
+	// before the state is stored, the same way the end of up does.
+	for svc, box := range started {
+		hc := ctx.project.Services[svc].Healthcheck
+		if hc == nil || len(hc.Test) == 0 || hc.Disable {
+			continue
+		}
+		if runHealthTest(box, hc, os.Stdout, os.Stderr) {
+			health[svc] = "healthy"
+		} else {
+			health[svc] = "unhealthy"
+		}
+	}
+	proj := projectName(ctx.project)
+	if old, err := loadComposeState(proj); err == nil && old != nil {
+		started = mergeEntries(old.Started, started)
+		health = mergeEntries(old.Health, health)
+	}
+	saveComposeState(composeUpState{
+		Project:  proj,
+		File:     ctx.source,
+		Started:  started,
+		Networks: ctxNetworks(ctx.project),
+		Health:   health,
+		Time:     time.Now(),
+	})
+}
+
+// mergeEntries keeps the old entries and lets the current run win, so a state
+// written by an earlier up does not lose its boxes.
+func mergeEntries(old, cur map[string]string) map[string]string {
+	out := make(map[string]string, len(old)+len(cur))
+	for k, v := range old {
+		out[k] = v
+	}
+	for k, v := range cur {
+		out[k] = v
+	}
+	return out
+}
+
 func loadComposeState(project string) (*composeUpState, error) {
 	b, err := os.ReadFile(composeStatePath(project))
 	if err != nil {
@@ -674,6 +721,11 @@ func runComposeExec(project *composeProject, service string, argv []string, stdi
 // runHealthTest runs the test inside the box. CMD-SHELL joins the rest into one
 // shell line; CMD runs the words as given. A missing test is not an error: the
 // service simply reports no health.
+//
+// The test is repeated a few times before it counts as failed. A box answers a
+// trivial exec before its own command has run (measured 06.12.2026: api was
+// reported unhealthy while /tmp was still empty, and healthy a moment later),
+// so a single probe right after launch is a coin toss rather than a verdict.
 func runHealthTest(box string, hc *composeHealthcheck, stdout, stderr *os.File) bool {
 	if hc == nil || len(hc.Test) == 0 || hc.Disable {
 		return true
@@ -705,8 +757,21 @@ func runHealthTest(box string, hc *composeHealthcheck, stdout, stderr *os.File) 
 	} else {
 		args = append(args, hc.Test...)
 	}
-	return runExec(args, nil, stdout, stderr) == 0
+	for attempt := 1; attempt <= healthProbes; attempt++ {
+		if runExec(args, nil, stdout, stderr) == 0 {
+			return true
+		}
+		if attempt < healthProbes {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	return false
 }
+
+// healthProbes bounds the repeats of one health verdict: enough to survive a
+// box that is still running its own command, short enough that a broken service
+// is reported instead of hidden.
+const healthProbes = 4
 
 // waitHealthy polls the health test until it passes or the retries run out.
 // Two more times five seconds, so a slow start is not reported as unhealthy.
