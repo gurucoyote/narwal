@@ -8,6 +8,12 @@ uebernommen, als der Befehl aus akmesh ausgezogen wurde; Pfade wie
 internal/narwal stimmen in diesem Projekt genauso. Ab 06.12.2026 wird
 hier weitergefuehrt.
 
+Pfade wie /root/akmesh und Pfade unter $HOME sind Teil des Messprotokolls:
+sie nennen den Rechner, auf dem gemessen wurde, nicht eine Vorgabe fuer
+einen anderen. Der Rechnername in einer Messausgabe ist durch
+<Rechnername> ersetzt; die Ausgabe war der Beweis, dass der Prozess im
+Host lief, und das bleibt sie.
+
 ## narwal (02.12.2026)
 
 - Groesse des Sammelbinarys mit narwal: 22.778.083 Bytes (21,7 MiB), genommen aus
@@ -577,7 +583,7 @@ Frage: welche Sichten kann ein Go-Prozess ohne nsenter betreten? Probe unter
 Zwei Fallen, gemessen und behoben:
 - Die Namespaces gehoeren dem THREAD, der setns ruft. Ohne
   runtime.LockOSThread forkt os/exec von einem anderen Thread, das Kind erbt
-  den alten nsproxy und laeuft im Host (hostname BSNB63, Host-/tmp).
+  den alten nsproxy und laeuft im Host (hostname <Rechnername>, Host-/tmp).
 - Die Namenssuche muss ueber den PATH der BOX gehen; exec.LookPath scheiterte
   in diesem Prozess auch fuer /bin/true, obwohl es im verbundenen Baum liegt.
   lookInBox stattet den PATH der Box selbst ab.

@@ -1,7 +1,8 @@
 # Dogfood: narwal compose mit drei abhängigen Diensten
 
 Stand 06.12.2026. Gelaufen mit `/root/akmesh/akmesh` (24.023.267 Bytes, gebaut
-06.12. 13:33) auf Alpine in WSL2, als root. Alle Schritte benutzen nur
+06.12. 13:33) auf Alpine in WSL2, als root. Der Pfad nennt den Rechner, auf
+dem der Lauf stattfand. Alle Schritte benutzen nur
 akmesh-Befehle: `sh`, `jq`, `narwal`, `cat`, `ls`, `touch`, `ps`.
 
 Ziel: Drei Dienste, die voneinander abhängen (db -> cache -> api), mit zwei
