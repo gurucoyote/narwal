@@ -967,3 +967,21 @@ Release:
 - Der "laeuft nativ"-Zweig verglich `go env GOARCH`, das den exportierten
   Zielwert zurueckgibt, und fuehrte so das arm64-Binary auf x86-64 aus. Jetzt
   `go env GOHOSTARCH`/`GOHOSTOS`.
+
+## narwal: v0.1.0 ist veroeffentlicht (07.12.2026)
+
+- `gh release view v0.1.0 --json assets` nennt vier Dateien:
+  `narwal-v0.1.0-linux-amd64.tar.gz` 3.551.067 Bytes,
+  `narwal-v0.1.0-linux-arm64.tar.gz` 3.174.703 Bytes,
+  `narwal-v0.1.0-windows-amd64.zip` 5.599.370 Bytes, `SHA256SUMS` 302 Bytes.
+- `gh release download v0.1.0` in ein leeres Verzeichnis, dann `sha256sum -c`
+  gegen die heruntergeladene `SHA256SUMS`: alle drei `OK`.
+- Aus dem Paket entpackt: `./narwal version` -> `narwal v0.1.0`; `--help`
+  antwortet.
+- Das Windows-Zip enthaelt `narwal.exe` mit 6.998.528 Bytes (Rootfs darin);
+  `go version -m` in der CI nennt `-tags=narwal_distro`.
+- Gestartet wurde der Lauf mit `gh workflow run release --ref main -f
+  version=v0.1.0`, nicht durch das Tag: GitHub Actions hatte seit 19:42 UTC eine
+  Stoerung (githubstatus.com: major_outage) und verwarf die Push-Events von main
+  und Tag ohne Meldung. Die vier Jobs waren gruen (check 18 s, windows 45 s,
+  linux-amd64 31 s, arm64 41 s, publish 9 s).
