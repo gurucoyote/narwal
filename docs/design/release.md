@@ -67,3 +67,41 @@ Abschnitt statt jedes Commit.
 Zwei Bauten desselben Tags koennen sich byteweise unterscheiden (Toolchain,
 Modul-Cache), in dem, was sie koennen, nicht. Fuer eine Support-Frage zuerst
 nach `narwal version` fragen: das trennt Release von `dev`.
+
+## Was der Workflow baut
+
+`.github/workflows/release.yaml` startet bei jedem Tag `v*`; fuer ein Tag, dessen
+Push-Event verloren ging (verschobenes Tag, Neustart nach Fehler), nimmt
+`workflow_dispatch` den Tag-Namen als Eingabe. Drei Stufen:
+
+- `check`: gofmt, vet, ein Cross-Bau fuer Windows und `go test -count=1 ./...`.
+  Faellt eine Pruefung, wird nichts paketiert.
+- `build`: je Ziel ein Archiv, gebaut und geprueft von
+  `scripts/package-release.sh`.
+- `publish`: die Archive einsammeln, `SHA256SUMS` schreiben,
+  `gh release create --generate-notes` mit Archiven und Checksumme.
+
+Die Archive:
+
+    narwal-v0.1.0-linux-amd64.tar.gz    narwal, LICENSE, README.md, NOTICE
+    narwal-v0.1.0-linux-arm64.tar.gz    dasselbe, arm64
+    narwal-v0.1.0-windows-amd64.zip     narwal.exe mit eingebettetem WSL-Rootfs
+
+Kein macOS. Boxen sind Linux-Namespaces, und auf macOS hat noch nie eine
+gestartet; ein Download, den niemand probiert hat, ist schlechter als keiner.
+Die Test-Workflow-Datei baut auf macOS weiter, damit ein Linux-only-Import
+auffaellt - veroeffentlicht wird dort nichts.
+
+Was der Workflow je Schnitt als Beleg prueft, statt es zu glauben:
+
+- linux/amd64: das Binary im Archiv meldet `narwal $VERSION` und beantwortet
+  `--help`.
+- linux/arm64: `file` sagt `ARM aarch64` - auf einem amd64-Runner laesst sich
+  arm64 nicht ausfuehren, also ist der Dateityp der Beleg.
+- windows/amd64: `file` sagt `PE32+`, und die Build-Infos nennen
+  `-tags=narwal_distro`; die Groesse zeigt, dass das Rootfs darin liegt.
+
+Ein Paket von Hand, mit denselben Schritten wie die CI:
+
+    ./scripts/package-release.sh v0.1.0 linux/amd64 /tmp/dist
+

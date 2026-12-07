@@ -937,3 +937,33 @@ Stores, `chown -R 65534`):
   uid-gid-mapping/ ebenfalls Container-0 auf den aufrufenden Nutzer, aber
   zusaetzlich `n` auf `subuid + (n-1)`, also 65.536 ids. narwal mappt eine.
   Deshalb wird `-u/--user` mit einer Nicht-root-id als Nicht-root abgelehnt.
+
+## narwal: Release-Pakete fuer drei Ziele (07.12.2026)
+
+Umgebung: WSL2 Alpine, Kernel 6.18.58.1, als root. Befehl je Ziel:
+`./scripts/package-release.sh v0.1.0 linux/amd64|linux/arm64|windows/amd64 /tmp/dist4`.
+
+- linux/amd64: `narwal-v0.1.0-linux-amd64.tar.gz`, 3.551.829 Bytes;
+  `file` sagt `ELF 64-bit LSB executable, x86-64`; das Binary im Archiv meldet
+  `narwal v0.1.0`.
+- linux/arm64: 3.178.585 Bytes; `file` sagt `ARM aarch64`. Auf einem amd64-Host
+  laesst sich das nicht ausfuehren, deshalb prueft das Skript stattdessen die
+  Build-Infos (`build GOARCH=arm64`).
+- windows/amd64: `narwal.exe` 7.022.080 Bytes, davon 4.543.646 Bytes
+  eingebettetes Rootfs (die Zeile `rootfs in the binary: ...`); `file` sagt
+  `PE32+ executable for MS Windows`; die Build-Infos nennen
+  `-tags=narwal_distro`.
+- Kein macOS-Paket (Entscheidung Martin, 07.12.2026): Boxen sind
+  Linux-Namespaces, auf macOS lief nie eine.
+
+Zwei Fehler, die die Pruefung im Skript gefangen hat, beide vor dem ersten
+Release:
+
+- `GOOS`/`GOARCH` wurden nur zugewiesen, nicht exportiert. Das "arm64"- und das
+  "windows"-Paket enthielten x86-64-Linux-Binaries; die Paketnamen logen. Jetzt
+  `export GOOS GOARCH`, und das Skript vergleicht die Build-Infos mit dem Ziel.
+  Rotprobe: dieselbe Datei ohne die Export-Zeile -> Exit 1,
+  `package-release: narwal was not built for linux/arm64`.
+- Der "laeuft nativ"-Zweig verglich `go env GOARCH`, das den exportierten
+  Zielwert zurueckgibt, und fuehrte so das arm64-Binary auf x86-64 aus. Jetzt
+  `go env GOHOSTARCH`/`GOHOSTOS`.

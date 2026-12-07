@@ -17,6 +17,12 @@ and health checks included. No daemon, no docker socket, no host install.
 `narwal version` prints `narwal v0.1.0` for a release build and `narwal dev` for
 a working copy; the scheme and the build flag are in docs/design/release.md.
 
+A release is a tag: the [releases page](https://github.com/gurucoyote/narwal/releases)
+carries one archive per target - linux/amd64, linux/arm64, and windows/amd64
+with the WSL rootfs inside - plus SHA256SUMS. macOS is not published; nothing
+here has ever started a box on it. What each archive holds and what the CI
+checks before it publishes is in docs/design/release.md.
+
 ## What the command does
 
 - images and the store: `pull`, `images`, `save`, `load`, `tag`, `rmi`; a tag is
