@@ -101,6 +101,18 @@ func TestAvailableOnThisHost(t *testing.T) {
 	}
 }
 
+// TestListWithoutProgram: a missing wsl.exe must say "not available" here too,
+// not only in Available. The akmesh battery checks that wording, so the raw
+// "exec: wsl.exe: executable file not found in $PATH" is not enough
+// (acmesh-utcw).
+func TestListWithoutProgram(t *testing.T) {
+	t.Cleanup(SetCommandForTest("/nonexistent/wsl.exe"))
+	_, err := List()
+	if err == nil || !strings.Contains(err.Error(), "not available") {
+		t.Fatalf("List = %v, want a message about the missing program", err)
+	}
+}
+
 // TestRunPassesThrough: the user and the command reach wsl.exe in that order.
 func TestRunPassesThrough(t *testing.T) {
 	calls := writeStub(t)

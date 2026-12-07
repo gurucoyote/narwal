@@ -38,7 +38,7 @@ type Distro struct {
 // WSL, or with the feature switched off, fails here and not somewhere deeper.
 func Available() error {
 	if _, err := exec.LookPath(command); err != nil {
-		return fmt.Errorf("wsl.exe is not available on this machine (%v)", err)
+		return notAvailable(err)
 	}
 	var out, errb bytes.Buffer
 	c := exec.Command(command, "-l", "-q")
@@ -71,9 +71,19 @@ func decode(b []byte) string {
 	return sb.String()
 }
 
+// notAvailable is the message a machine without WSL gets. The raw error names
+// $PATH and a program name, which reads like a broken install; what the caller
+// needs to know is that the subsystem is not there (acmesh-utcw).
+func notAvailable(err error) error {
+	return fmt.Errorf("wsl.exe is not available on this machine (%v)", err)
+}
+
 // List parses "wsl.exe -l -v": a header line, then one line per distribution,
 // the default one marked with a star in the first column.
 func List() ([]Distro, error) {
+	if _, err := exec.LookPath(command); err != nil {
+		return nil, notAvailable(err)
+	}
 	var out, errb bytes.Buffer
 	c := exec.Command(command, "-l", "-v")
 	c.Stdout, c.Stderr = &out, &errb
