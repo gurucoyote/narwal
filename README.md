@@ -17,6 +17,44 @@ and health checks included. No daemon, no docker socket, no host install.
 `narwal version` prints `narwal v0.1.0` for a release build and `narwal dev` for
 a working copy; the scheme and the build flag are in docs/design/release.md.
 
+## What the command does
+
+- images and the store: `pull`, `images`, `save`, `load`, `tag`, `rmi`; a tag is
+  a name, not a copy, and the store lives under `$NARWAL_ROOT`
+- boxes: `run`, `ps`, `logs`, `stop`, `rm`, `start`, `restart`, `exec`, `cp`;
+  a box is a process tree plus a directory holding its spec and its log
+- `build` from a Dockerfile: steps, cache, multi-stage, `.dockerignore`
+- networks: `network ls|create|rm`, `net-init`, `net-down`, and `--net
+  none|host|boxnet|pasta` with `-p HOST:BOX`
+- `compose`: `config`, `up -d`, `down`, `ps`, `logs`, `exec`
+- `cache ls|prune`, `inspect`, `version`
+
+## Compose
+
+`compose.yaml` is read strictly: an unknown key is refused with its line number
+instead of being dropped. What a service can say: `image`/`build`, `command`,
+`entrypoint`, `environment` (map or list), `working_dir`, `hostname`, `user`,
+`container_name`, `ports` as `HOST:BOX` and tcp only, `volumes` as bind mounts
+`source:target`, one network per service, `depends_on` with `service_started` or
+`service_healthy`, `healthcheck`, `restart`, `profiles`.
+
+Refused with a reason: `deploy`, `include`, `depends_on:
+service_completed_successfully`, udp ports, a port without a host port. The
+full table, and what is read but cannot take effect, is in
+docs/design/narwal-compose-support.md.
+
+## What it does not do
+
+- no daemon, no socket, no Docker API; nothing keeps running in the background
+  to watch a box, which is why `restart: always` applies at start and at the
+  next `up`, not continuously
+- no cgroups: memory, CPU and pid limits are not applied, and the compose file
+  says so instead of pretending
+- no named volumes, no tmpfs, no devices or GPU, no `privileged`, no capability
+  tuning, no more than one network per service, no swarm
+- no Windows boxes: the namespaces are Linux, on Windows they run inside a WSL
+  distribution (see above)
+
 The command is also embedded in the [akmesh](https://github.com/gurucoyote/akmesh)
 binary as `akmesh narwal`; there it runs under akmesh's Landlock policy. This
 repository is the source of that code: akmesh requires this module instead of
