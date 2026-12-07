@@ -868,8 +868,8 @@ Bind-Mount (-v) hat narwal auf beiden Seiten nicht, das ist keine Windows-Frage.
 
 ## narwal: Wechsel- und Netzlaufwerke (07.12.2026)
 
-Frage: geht ein Build von einem USB-Stick? Windows meldet hier C: (fest), D:
-(Wechsel, USB-Stick), E: (Wechsel), W:/X:/Z: (Netz). In der narwal-Distro war
+Frage: geht ein Build von einem USB-Stick? Windows meldet hier C: (fest), D: (ein USB-Stick,
+Wechsel), E: (eine Karte, Wechsel), W:/X:/Z: (Netz). In der narwal-Distro war
 nur /mnt/c da; `wsl --terminate narwal` aenderte daran nichts. WSL haengt beim
 Start nur feste Laufwerke ein, Wechselmedien nicht.
 

@@ -2,3 +2,4 @@
 *.test
 /narwal
 /narwal.exe
+*.tgz
