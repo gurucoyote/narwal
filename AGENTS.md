@@ -47,6 +47,11 @@ wsl.exe route from its own `cmd/narwal/wire_windows.go`.
     go build -o bin/narwal ./cmd/narwal
     go test ./...
 
+Ein Release baut `.github/workflows/release.yaml` bei einem Tag `v*`; dieselben
+Schritte von Hand:
+
+    ./scripts/package-release.sh v0.1.0 linux/amd64 /tmp/dist
+
 `go test ./...` runs unit tests only: no root, no image, and that is what CI runs
 as an ordinary user. A build is not a proof; a change is done when a test or a
 documented run exercised it, not when it compiles. Runs that start real boxes
