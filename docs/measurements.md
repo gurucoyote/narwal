@@ -1045,3 +1045,39 @@ Verglichen wurde das Binary aus v0.1.0 (alt) mit dem Arbeitsstand (neu).
   bricht am ipc-Namespace ab, `nsenter: setns(): can't reassociate to namespace
   'ipc': Operation not permitted`, Exit 1. Nicht von dieser Aenderung, Ticket
   narwal-lv2.
+
+## narwal: --userns keep-id, eine id auf den Aufrufer (07.12.2026)
+
+Umgebung: WSL2 Alpine, Kernel 6.18.58.1. Ein Aufrufer mit uid 1000 soll im
+Container als 1212 (oder als `app`, uid 1000) laufen, ohne Sub-IDs.
+
+Drei Formen geprueft, jede mit eigenem kleinen Programm (`/tmp/mapdual`,
+`/tmp/nested`), weil `unshare` hier BusyBox ist:
+
+- Nur die gewuenschte id gemappt (`uid_map` = `1212 1000 1`): innen `uid=1212`,
+  aber `mount("", "/", MS_REC|MS_PRIVATE)` -> `operation not permitted`, ebenso
+  ein tmpfs. Ursache: die Capabilities eines User-Namespace ueberleben ein
+  execve nur, wenn der Prozess dort uid 0 ist; narwal re-exect sein Kind, und
+  danach ist nichts mehr da, was mounten koennte.
+- Zwei Eintraege auf denselben Host-Nutzer (`0 -> 1000` und `1212 -> 1000`):
+  `fork/exec: invalid argument`, der Kernel lehnt die Ueberlappung ab.
+- Zwei verschachtelte Namespaces: aussen `0 -> 1000` (Init, uid 0, mountet
+  `make-private` und tmpfs), innen `101 -> 0` (Programm): innen `uid=101
+  gid=101`, Schreiben in den Bind-Mount `ok`, die Datei gehoert aussen 1000,
+  mounten innen `operation not permitted`. Genau die gewuenschte Aufteilung.
+
+In narwal umgesetzt als `--userns keep-id`: der aeussere Namespace bleibt, wie
+er war, das Programm startet eine Ebene tiefer (`keepIDAttr`).
+
+- `run --userns=keep-id -u 1212 -v /tmp/kid:/d alpine sh -c 'id; touch /d/neu'`
+  als uid 1000: innen `uid=1212 gid=1212 groups=1212`, `touch` ok; aussen
+  `-rw-r--r-- 1 1000 1000 neu`. Exit 0.
+- Image mit `USER app` (uid 1000, gid 2000, Gruppe wheel=10), ohne keep-id:
+  Exit 125, `user "app" needs root on the host`. Mit keep-id: `uid=1000(app)
+  gid=2000 groups=2000` - die Zusatzgruppe wheel fehlt, weil nur eine gid
+  gemappt ist.
+- `--userns=keep-id` ohne `-u`: unveraendert `uid=0(root)`, Exit 0.
+- `--userns=private`: Exit 2, `--userns "private" is not supported (keep-id)`.
+- `exec` in eine keep-id-Box als uid 1000: `narwal exec: setns(mnt): operation
+  not permitted`, Exit 1 - derselbe offene Punkt wie bei jeder rootless Box
+  (narwal-lv2), nur eine Stufe frueher.

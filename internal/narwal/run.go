@@ -48,6 +48,10 @@ type runSpec struct {
 	UID    uint32   `json:"uid,omitempty"`
 	GID    uint32   `json:"gid,omitempty"`
 	Groups []uint32 `json:"groups,omitempty"`
+	// Userns is "keep-id" when the box should run as the requested id although
+	// the host user cannot map a second one: the requested id is mapped onto the
+	// caller instead of id 0. Then there is no root inside the box.
+	Userns string `json:"userns,omitempty"`
 }
 
 // runRun parses "narwal run" and starts the box.
@@ -66,6 +70,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		ports    []string
 		network  = defaultNetName
 		userFlag string
+		userns   string
 		image    string
 		cmdArgs  []string
 	)
@@ -81,6 +86,10 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		}
 		if v, ok := flagValue(args, &i, "--user", "-u"); ok {
 			userFlag = v
+			continue
+		}
+		if v, ok := flagValue(args, &i, "--userns", ""); ok {
+			userns = v
 			continue
 		}
 		if v, ok := flagValue(args, &i, "--hostname", ""); ok {
@@ -167,6 +176,17 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 	if netMode == "boxnet" && os.Geteuid() != 0 {
 		fmt.Fprintln(stderr, "narwal run: --net boxnet needs root on the host (bridge and veth); use --net none, --net host or --net pasta without root")
 		return 1
+	}
+	// Only keep-id is a namespace mode narwal has: it decides which id the box
+	// runs as, and anything else would only rename the default one.
+	if userns != "" && userns != "keep-id" {
+		fmt.Fprintf(stderr, "narwal run: --userns %q is not supported (keep-id)\n", userns)
+		return 2
+	}
+	if userns == "keep-id" && os.Geteuid() == 0 {
+		// Say it instead of doing nothing quietly: as root every id is mapped
+		// 1:1 already, so the flag cannot change what the box sees.
+		fmt.Fprintln(stderr, "narwal run: as root every id is mapped 1:1, so --userns keep-id changes nothing")
 	}
 	if strings.ContainsAny(network, "/: ") || network == "" || network == "." || network == ".." {
 		fmt.Fprintf(stderr, "narwal run: %q is not a valid network name\n", network)
@@ -311,6 +331,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		NetIP:    netIP,
 		Ports:    ports,
 		User:     user,
+		Userns:   userns,
 	}
 	if err := writeSpec(dir, spec); err != nil {
 		fmt.Fprintf(stderr, "narwal run: %v\n", err)
@@ -483,8 +504,19 @@ func initBox(args []string, stderr *os.File) int {
 	// A box that runs as root keeps the supplementary groups the caller had -
 	// the user namespace inherits them and only a root host may clear them
 	// (narwal-88t, measured 07.12.2026).
+	// keep-id: the box's init keeps id 0 and the capabilities the mounts need;
+	// the program is started below in a second user namespace, where the id it
+	// was told to run as is what it sees. Mapping that id onto the caller in the
+	// OUTER namespace does not work: a mapping without id 0 loses the
+	// capabilities at the re-exec and then nothing can mount (measured
+	// 07.12.2026).
 	ids := userIDs{UID: spec.UID, GID: spec.GID, Groups: spec.Groups}
-	if ids.isRoot() {
+	if ids.isRoot() || spec.Userns == "keep-id" {
+		// keep-id does not apply the ids here at all: the box's init is root and
+		// needs the capabilities for the mounts, the program gets the id one
+		// namespace deeper (keepIDAttr). Calling setgid(1212) here fails with
+		// EINVAL, because the outer mapping does not contain it (measured
+		// 07.12.2026).
 		if err := clearSupplementaryGroups(); err != nil {
 			fmt.Fprintf(stderr, "narwal: init: %v\n", err)
 			markExited(exitFile, 125)
@@ -503,6 +535,13 @@ func initBox(args []string, stderr *os.File) int {
 	child.Dir = spec.Cwd
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if spec.Userns == "keep-id" && !ids.isRoot() {
+		// The program runs as its own id, the box around it as root: two
+		// namespaces, one host id.
+		attr := keepIDAttr(ids)
+		attr.Setpgid = true
+		child.SysProcAttr = attr
+	}
 	if err := child.Start(); err != nil {
 		fmt.Fprintf(stderr, "narwal: %v\n", err)
 		markExited(exitFile, 127)

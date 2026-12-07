@@ -334,6 +334,11 @@ func userNamespaceMappings(spec runSpec) (uidMap, gidMap []syscall.SysProcIDMap,
 	if spec.UID == 0 && spec.GID == 0 {
 		return uidMap, gidMap, geteuid() == 0, nil
 	}
+	if spec.Userns == "keep-id" && geteuid() != 0 {
+		// The box itself keeps the single mapping; the program gets the requested
+		// id one namespace deeper (keepIDAttr), where that id maps onto 0.
+		return uidMap, gidMap, false, nil
+	}
 	if geteuid() != 0 {
 		return nil, nil, false, fmt.Errorf("user %q needs root on the host: an unprivileged user namespace can map one id, not 0 and %d", spec.User, spec.UID)
 	}

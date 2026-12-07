@@ -105,6 +105,21 @@ maps no range. What that means in practice:
   (nobody); `-u/--user` with a non-root id is refused for a normal user,
   because one id is all the namespace has
 
+`--userns keep-id` lifts the last point for a single id: the program runs as the
+user you name (`-u 1212`, or the image's `USER`), and that id is mapped onto the
+caller. The box around it keeps id 0 and the capabilities the mounts need, the
+program gets its own namespace one level deeper. Inside, `id` says 1212 and the
+files it writes in a bind mount belong to you; outside, nobody sees a 1212.
+What it does not give you:
+
+- no second id: supplementary groups of the account are dropped, and an image
+  that starts as root and then switches to its own user (the plain nginx image)
+  cannot run this way - use the unprivileged variant (nginx-unprivileged, 8080)
+- no root inside the program's namespace, so it cannot mount, bind low ports or
+  chown files to another id
+- `narwal exec` into such a box does not work yet: joining a running box's
+  namespaces as an unprivileged caller fails (tracked as narwal-lv2)
+
 No /etc/subuid, newuidmap or newgidmap is involved; unprivileged user namespaces
 have to be enabled on the host.
 

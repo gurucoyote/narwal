@@ -94,6 +94,38 @@ func TestUnprivilegedNamedUserIsRefused(t *testing.T) {
 	}
 }
 
+// keep-id leaves the box's own mapping alone: the init needs id 0 and the
+// capabilities the mounts need. The program gets its id one namespace deeper
+// (narwal-keepid).
+func TestKeepIDKeepsTheOuterMapping(t *testing.T) {
+	stubEUID(t, 1001)
+	uidMap, _, _, err := userNamespaceMappings(runSpec{Userns: "keep-id", User: "1212", UID: 1212, GID: 1212})
+	if err != nil {
+		t.Fatalf("userNamespaceMappings: %v", err)
+	}
+	if len(uidMap) != 1 || uidMap[0].ContainerID != 0 || uidMap[0].HostID != os.Getuid() {
+		t.Errorf("uid map = %+v, want the ordinary 0 -> %d: keep-id works one namespace deeper", uidMap, os.Getuid())
+	}
+}
+
+// The program's namespace maps its own id onto 0, which is the box's root and
+// therefore the caller on the host.
+func TestKeepIDAttrMapsTheProgramOntoTheBoxRoot(t *testing.T) {
+	attr := keepIDAttr(userIDs{UID: 1212, GID: 1212})
+	if attr.Cloneflags != syscall.CLONE_NEWUSER {
+		t.Errorf("Cloneflags = %x, want CLONE_NEWUSER", attr.Cloneflags)
+	}
+	if len(attr.UidMappings) != 1 || attr.UidMappings[0].ContainerID != 1212 || attr.UidMappings[0].HostID != 0 || attr.UidMappings[0].Size != 1 {
+		t.Errorf("uid mapping = %+v, want 1212 -> 0", attr.UidMappings)
+	}
+	if len(attr.GidMappings) != 1 || attr.GidMappings[0].ContainerID != 1212 || attr.GidMappings[0].HostID != 0 {
+		t.Errorf("gid mapping = %+v, want 1212 -> 0", attr.GidMappings)
+	}
+	if attr.GidMappingsEnableSetgroups {
+		t.Error("an unprivileged mapping must not ask for setgroups")
+	}
+}
+
 // The kernel says "allow" when the parent could write the whole map, "deny"
 // for the unprivileged single mapping, and old kernels have no such file.
 func TestSetgroupsAllowed(t *testing.T) {

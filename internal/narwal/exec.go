@@ -34,6 +34,10 @@ type execSpec struct {
 	UID    uint32   `json:"uid,omitempty"`
 	GID    uint32   `json:"gid,omitempty"`
 	Groups []uint32 `json:"groups,omitempty"`
+	// KeepID says the box maps the requested id onto the caller, so the caller
+	// already IS that id inside: no credential change, and nsenter without the
+	// user namespace is the right way in.
+	KeepID bool `json:"keep_id,omitempty"`
 }
 
 func runExec(args []string, stdin, stdout, stderr *os.File) int {
@@ -121,7 +125,13 @@ rest:
 	}
 
 	b, err := json.Marshal(execSpec{PID: st.PID, Argv: argv, Env: env, Cwd: cwd,
-		UID: ids.UID, GID: ids.GID, Groups: ids.Groups})
+		UID: ids.UID, GID: ids.GID, Groups: ids.Groups,
+		KeepID: spec.Userns == "keep-id" && os.Geteuid() != 0})
+	if spec.Userns == "keep-id" && os.Geteuid() != 0 && (ids.UID != spec.UID || ids.GID != spec.GID) {
+		// The namespace maps exactly one id; another one cannot be added later.
+		fmt.Fprintf(stderr, "narwal exec: a keep-id box maps one id (%d:%d), so -u cannot change it\n", spec.UID, spec.GID)
+		return 2
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "narwal exec: %v\n", err)
 		return 1
@@ -207,7 +217,8 @@ func initExec(args []string, stderr *os.File) int {
 	// without -U the command runs in the host's user namespace as real root and
 	// reads what the box itself cannot (measured 07.12.2026: a 0640 file
 	// 1001:disk was readable through exec while run was denied).
-	if nsenter, err := exec.LookPath("nsenter"); err == nil && spec.UID == 0 && spec.GID == 0 {
+	rootBox := spec.UID == 0 && spec.GID == 0
+	if nsenter, err := exec.LookPath("nsenter"); err == nil && rootBox {
 		// -U only as root: joining a user namespace needs CAP_SYS_ADMIN in it,
 		// which an unprivileged caller does not have - for that caller the
 		// command already runs as itself, and the box adds nothing to reach.
@@ -280,7 +291,11 @@ func fallbackExec(spec execSpec, stderr *os.File) int {
 	cmd.Dir = cwd
 	cmd.Env = spec.Env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if spec.UID != 0 || spec.GID != 0 {
+	if spec.KeepID {
+		// Same trick as a start: the command gets the id the box runs as in a
+		// second namespace, because the caller IS that id only there.
+		cmd.SysProcAttr = keepIDAttr(userIDs{UID: spec.UID, GID: spec.GID})
+	} else if spec.UID != 0 || spec.GID != 0 {
 		// The child drops the ids itself; doing it with setuid here would also
 		// take the capability to wait for it, and the forward of signals.
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{
