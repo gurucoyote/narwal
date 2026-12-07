@@ -985,3 +985,30 @@ Release:
   Stoerung (githubstatus.com: major_outage) und verwarf die Push-Events von main
   und Tag ohne Meldung. Die vier Jobs waren gruen (check 18 s, windows 45 s,
   linux-amd64 31 s, arm64 41 s, publish 9 s).
+
+## narwal: eine fremde uid im Container, gegen docker rootless (07.12.2026)
+
+Umgebung: WSL2 Alpine, Kernel 6.18.58.1, Host-Nutzer `martin` = uid 1000.
+Befehl jeweils `narwal run --rm [-u ID] -v DIR:/d alpine sh -c 'id; touch /d/x; ls -ln /d'`.
+
+- Als Host-Nutzer 1000, `-u 4321`: verweigert, Exit 125,
+  `narwal: user "4321" needs root on the host: an unprivileged user namespace
+  can map one id, not 0 and 4321`. Dasselbe, wenn das Image `USER 4321` traegt:
+  die Aufloesung passiert vor dem Start, unabhaengig von `-u`.
+- Als root, `-u 4321`, Verzeichnis `4321:4321 0755`: innen `uid=4321 gid=4321`,
+  die Datei aussen `-rw-r--r-- 1 4321 4321`.
+- Als root, `-u 4321`, Verzeichnis `1000:1000 0777`: aussen ebenfalls
+  `4321 4321` - die Datei traegt die id des Prozesses, nicht die des Aufrufers.
+- Vergleich, rootless und mit Sub-IDs (podman als Nutzer 1000, `/etc/subuid`
+  und `/etc/subgid` fuer die Messung um `martin:200000:65536` ergaenzt und
+  danach wieder entfernt): `--user 4321`, `-v` auf ein 0777-Verzeichnis.
+  Im Container `uid_map` = `0 1000 1` und `1 200000 65536`; aussen
+  `-rw-r--r-- 1 204320 1000`. 204320 = 200000 + (4321-1), genau die Regel aus
+  docs.docker.com/engine/security/rootless/uid-gid-mapping/ (0 -> Host-Nutzer,
+  n >= 1 -> subuid + (n-1)). Ohne Sub-ID-Eintrag faellt podman auf "single
+  mapping" zurueck und kommt nicht ueber das Entpacken des Images hinaus
+  (`lchown /etc/shadow: invalid argument`).
+- Was daraus folgt: docker rootless legt die Datei mit einer hohen, sonst
+  unbenutzten id ab, der Nutzer kommt ohne sudo nicht mehr heran. narwal kennt
+  als Nicht-root nur eine id; als root sind die ids echt, also kann eine Datei
+  einem lokalen Konto mit derselben Nummer gehoeren.
