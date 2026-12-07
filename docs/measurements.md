@@ -904,3 +904,36 @@ Gemessen am Ziel, Distro aus dem eingebetteten Rootfs:
 Grenze: der Blick ueber \\wsl.localhost ist der Vorab-Test; wenn er selbst
 scheitert (Dienst aus), wird trotzdem mount versucht, statt den Befehl zu
 verweigern.
+
+## narwal: Version aus dem Tag, und wie rootless die ids mappt (07.12.2026)
+
+Umgebung: WSL2 Alpine, Kernel 6.18.58.1-microsoft-standard-WSL2, als root und
+als `nobody` (uid 65534) ueber `su -s /bin/sh nobody -c` (BusyBox-setpriv kennt
+kein `--reuid`).
+
+Version, drei Formen, gemessen am gebauten Binary:
+- `go build -o /tmp/nb/narwal-dev ./cmd/narwal` -> `narwal version` meldet
+  `narwal dev`. Go stempelt in den Arbeitsbaum eine Pseudo-Version
+  (`v0.0.0-20261207132125-f7669b30b6f3+dirty`); `internal/version.isRelease`
+  nimmt nur `vMAJOR.MINOR.PATCH` an, deshalb bleibt es bei `dev`.
+- `go build -ldflags "-X github.com/gurucoyote/narwal/internal/version.Version=v0.1.0"`
+  -> `narwal v0.1.0`; `narwal version --format json` fuehrt `v0.1.0` in Client
+  und Server.
+- `go test ./internal/version/` prueft beides: die Linker-Variable gewinnt,
+  ohne sie ist das Ergebnis keine Release-Nummer.
+
+Rootless, eine Box als `nobody` mit Bind-Mount (`NARWAL_ROOT` eine Kopie des
+Stores, `chown -R 65534`):
+- `narwal run --rm -v /tmp/nb/data1:/data alpine sh -c 'id; touch /data/aus-innen'`:
+  innen `uid=0(root) gid=0(root)`, die Datei gehoert aussen `65534:65534` -
+  Container-Root ist der aufrufende Nutzer.
+- dasselbe gegen ein Verzeichnis `root:root 0755`: `touch: /data/x: Permission
+  denied`, Exit 1. Die Box hat genau die Rechte des Aufrufers.
+- eine Datei `1234:1234` im Mount erscheint innen als `65534:65534`, lesbar
+  bleibt sie ueber die Modusbits.
+- als root mit `-u 1000:1000`: innen `uid=1000 gid=1000`, die Datei aussen
+  `1000:1000` - dort mappt narwal 0 auf 0 und die genannte id auf sich selbst.
+- Vergleich: docker rootless mappt laut docs.docker.com/engine/security/rootless/
+  uid-gid-mapping/ ebenfalls Container-0 auf den aufrufenden Nutzer, aber
+  zusaetzlich `n` auf `subuid + (n-1)`, also 65.536 ids. narwal mappt eine.
+  Deshalb wird `-u/--user` mit einer Nicht-root-id als Nicht-root abgelehnt.
