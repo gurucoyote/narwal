@@ -1,0 +1,166 @@
+# A tag becomes a release: narwal for linux/amd64, linux/arm64 and
+# windows/amd64, each as an archive with a checksum - so a download is
+# verifiable and nobody has to build to try the command.
+#
+# No macOS: nothing in this repository has ever started a box on it (the
+# namespaces, overlayfs and netlink are Linux), and a download that was never
+# tried is worse than no download. The plain test workflow still vets and
+# builds on macOS so a Linux-only import cannot slip in unnoticed.
+#
+# The Windows cut carries the WSL rootfs (build tag narwal_distro), built on the
+# runner by scripts/make-narwal-distro.sh; a failed check does not become a
+# release, because the same tests run before anything is packaged.
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  # A tag can be created, but its push event can be missed (a moved tag, a
+  # re-run after a failed job). This lets the same workflow publish a tag that
+  # already exists, without inventing a number to get a new event.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Tag to publish (must exist, e.g. v0.1.0)'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: auto
+  # Static: a download has to run on a foreign system, and a dynamically
+  # linked binary would drag a libc along.
+  CGO_ENABLED: "0"
+
+jobs:
+  check:
+    name: gofmt, vet, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.version || github.ref }}
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: gofmt, vet, tests
+        run: |
+          set -eu
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "not gofmt'ed:"
+            echo "$unformatted"
+            for f in $unformatted; do gofmt -d "$f" | head -40; done
+            exit 1
+          fi
+          go vet ./...
+          # The release cuts are cross builds; a linux-only import that broke
+          # one of them would otherwise surface at packaging time.
+          GOOS=windows GOARCH=amd64 go build ./...
+          go test -count=1 ./...
+
+  build:
+    name: ${{ matrix.target }}
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        # Hyphenated on purpose: an artifact name cannot carry a slash.
+        # macOS is missing here deliberately, see the header.
+        target: [linux-amd64, linux-arm64, windows-amd64]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.version || github.ref }}
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: zip, for the Windows archive
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zip
+
+      - name: build, check, package, checksum
+        env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+          TARGET_RAW: ${{ matrix.target }}
+        run: |
+          set -eu
+          TARGET=$(echo "$TARGET_RAW" | sed 's/^linux-/linux\//; s/^windows-/windows\//')
+          ./scripts/package-release.sh "$VERSION" "$TARGET" dist
+
+      - name: the archive holds what it says
+        env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+          TARGET_RAW: ${{ matrix.target }}
+        run: |
+          set -eu
+          case "$TARGET_RAW" in
+          linux-amd64)
+            dir="dist/narwal-$VERSION-linux-amd64"
+            "$dir/narwal" version | grep -qx "narwal $VERSION"
+            "$dir/narwal" --help >/dev/null
+            ;;
+          linux-arm64)
+            # Cannot run an arm64 box on this runner; the file type is the proof
+            # that the cross build produced the right machine code.
+            file "dist/narwal-$VERSION-linux-arm64/narwal" | grep -q 'ARM aarch64'
+            ;;
+          windows-amd64)
+            file "dist/narwal-$VERSION-windows-amd64/narwal.exe" | grep -q 'PE32+'
+            go version -m "dist/narwal-$VERSION-windows-amd64/narwal.exe" |
+              grep -q -- '-tags=narwal_distro'
+            ;;
+          esac
+
+      - name: upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  publish:
+    name: publish the release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: collect the packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: checksums
+        run: |
+          set -eu
+          cd dist
+          ls -l
+          sha256sum ./*.tar.gz ./*.zip > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          set -eu
+          gh release create "$VERSION" \
+            --repo "$REPO" \
+            --title "$VERSION" \
+            --generate-notes \
+            dist/*.tar.gz dist/*.zip dist/SHA256SUMS
