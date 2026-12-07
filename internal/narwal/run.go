@@ -479,8 +479,18 @@ func initBox(args []string, stderr *os.File) int {
 	// The ids were resolved against the image and mapped into the namespace by
 	// the parent; they have to be applied before the program starts, because
 	// dropping privileges afterwards is no drop at all.
+	//
+	// A box that runs as root keeps the supplementary groups the caller had -
+	// the user namespace inherits them and only a root host may clear them
+	// (narwal-88t, measured 07.12.2026).
 	ids := userIDs{UID: spec.UID, GID: spec.GID, Groups: spec.Groups}
-	if !ids.isRoot() {
+	if ids.isRoot() {
+		if err := clearSupplementaryGroups(); err != nil {
+			fmt.Fprintf(stderr, "narwal: init: %v\n", err)
+			markExited(exitFile, 125)
+			return 125
+		}
+	} else {
 		if err := applyUser(ids); err != nil {
 			fmt.Fprintf(stderr, "narwal: init: %v\n", err)
 			markExited(exitFile, 125)

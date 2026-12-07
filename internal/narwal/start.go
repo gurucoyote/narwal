@@ -100,6 +100,7 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 	uidMap, gidMap, setgroups, err := userNamespaceMappings(spec)
 	if err != nil {
 		fmt.Fprintf(stderr, "narwal: %v\n", err)
+		cleanup()
 		return 125
 	}
 	child.SysProcAttr = &syscall.SysProcAttr{
@@ -315,16 +316,25 @@ func runStart(args []string, stdout, stderr *os.File, restart bool) int {
 	return launch(dir, name, st.Image, spec.Net, spec.Argv, true, false, st.ID, true, os.Stdin, stdout, stderr)
 }
 
+// geteuid is os.Geteuid behind a variable: a unit test has to say which side of
+// the root check it exercises, and the test runner is not root in CI.
+var geteuid = os.Geteuid
+
 // userNamespaceMappings maps the ids a box needs into its user namespace. Root
 // needs one mapping; a named user needs its ids as well, and only a root host
 // may add them, because an unprivileged user has a single id to give.
+//
+// setgroups is true whenever root writes the map itself: only then may the
+// child clear the supplementary groups it inherited from the caller (measured
+// 07.12.2026, narwal-88t). An unprivileged single mapping has to leave it
+// false, or the kernel refuses to write gid_map at all.
 func userNamespaceMappings(spec runSpec) (uidMap, gidMap []syscall.SysProcIDMap, setgroups bool, err error) {
 	uidMap = []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}}
 	gidMap = []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}}
 	if spec.UID == 0 && spec.GID == 0 {
-		return uidMap, gidMap, false, nil
+		return uidMap, gidMap, geteuid() == 0, nil
 	}
-	if os.Geteuid() != 0 {
+	if geteuid() != 0 {
 		return nil, nil, false, fmt.Errorf("user %q needs root on the host: an unprivileged user namespace can map one id, not 0 and %d", spec.User, spec.UID)
 	}
 	uidMap = []syscall.SysProcIDMap{{ContainerID: 0, HostID: 0, Size: 1}}
@@ -332,10 +342,24 @@ func userNamespaceMappings(spec runSpec) (uidMap, gidMap []syscall.SysProcIDMap,
 	if spec.UID != 0 {
 		uidMap = append(uidMap, syscall.SysProcIDMap{ContainerID: int(spec.UID), HostID: int(spec.UID), Size: 1})
 	}
-	if spec.GID != 0 {
-		gidMap = append(gidMap, syscall.SysProcIDMap{ContainerID: int(spec.GID), HostID: int(spec.GID), Size: 1})
+	// Every group of the account has to be in the map, or setgroups fails with
+	// EINVAL when the box applies them (narwal-ley).
+	for _, g := range append([]uint32{spec.GID}, spec.Groups...) {
+		if g == 0 || gidMapped(gidMap, g) {
+			continue
+		}
+		gidMap = append(gidMap, syscall.SysProcIDMap{ContainerID: int(g), HostID: int(g), Size: 1})
 	}
 	// setgroups is only allowed when the mapping was written by root; without
 	// it the box could not take the supplementary groups of the account.
 	return uidMap, gidMap, true, nil
+}
+
+func gidMapped(m []syscall.SysProcIDMap, gid uint32) bool {
+	for _, e := range m {
+		if e.ContainerID == int(gid) {
+			return true
+		}
+	}
+	return false
 }

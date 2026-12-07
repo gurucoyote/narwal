@@ -169,6 +169,28 @@ func groupList(file, user string, primary uint32) []uint32 {
 	return out
 }
 
+// setgroupsPath is where the kernel records whether this user namespace may
+// change its supplementary groups; a unit test points it at a fixture.
+var setgroupsPath = "/proc/self/setgroups"
+
+// setgroupsAllowed reports whether setgroups(2) works in this namespace. A
+// root host writes the whole map, so the kernel says "allow"; an unprivileged
+// single mapping says "deny", and old kernels have no such file at all.
+func setgroupsAllowed(path string) bool {
+	b, err := os.ReadFile(path)
+	return err == nil && strings.TrimSpace(string(b)) == "allow"
+}
+
+// clearSupplementaryGroups drops what a box would otherwise inherit from the
+// process that started it. Measured 07.12.2026: without this, a box's root kept
+// the host's groups (disk, wheel, video) and could read a file 1001:disk 0640.
+func clearSupplementaryGroups() error {
+	if !setgroupsAllowed(setgroupsPath) {
+		return nil
+	}
+	return unixSetgroups(nil)
+}
+
 // applyUser drops the privileges of the calling process. The order matters:
 // groups first, then the group id, then the user id - afterwards nothing can be
 // raised again.

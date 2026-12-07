@@ -1012,3 +1012,36 @@ Befehl jeweils `narwal run --rm [-u ID] -v DIR:/d alpine sh -c 'id; touch /d/x; 
   unbenutzten id ab, der Nutzer kommt ohne sudo nicht mehr heran. narwal kennt
   als Nicht-root nur eine id; als root sind die ids echt, also kann eine Datei
   einem lokalen Konto mit derselben Nummer gehoeren.
+
+## narwal: eine Box erbt die Gruppen des Aufrufers nicht mehr (07.12.2026)
+
+Umgebung: WSL2 Alpine, Kernel 6.18.58.1, als root gestartet; die Gruppen von
+root enthalten `disk` (6). Vorbereitung je Lauf: `printf geheim >
+/tmp/t88/secret; chown 1001:disk /tmp/t88/secret; chmod 0640 /tmp/t88/secret`.
+Verglichen wurde das Binary aus v0.1.0 (alt) mit dem Arbeitsstand (neu).
+
+- `run --rm -v /tmp/t88:/m alpine sh -c 'grep ^Groups: /proc/self/status; cat
+  /m/secret'`: alt `Groups: 0 0 65534 65534 65534 65534 65534 65534 65534 65534
+  65534 65534`, `geheim`, Exit 0. Neu `Groups:` leer, `cat: can't open
+  '/m/secret': Permission denied`, Exit 1. Der Fix ist `setgroups(true)` in
+  userNamespaceMappings plus `clearSupplementaryGroups` im Kind; nur ein
+  root-Host darf das, deshalb bleibt es bei der unprivilegierten Einzel-Map
+  aus.
+- `-u 1000:disk` auf dasselbe Verzeichnis: `uid=1000 gid=6(disk)
+  groups=6(disk)`, `geheim` - wer die Gruppe ausdruecklich verlangt, bekommt
+  sie, und die gid steht dann auch in der Map.
+- Image mit `USER app` (uid 1000, gid 2000, zusaetzlich in `wheel`=10): alt
+  `narwal: init: setgroups: invalid argument`, Exit 125 - die gid 10 fehlte in
+  der gidMap. Neu `uid=1000(app) gid=2000 groups=10(wheel),2000`.
+- `exec` in eine laufende Root-Box: alt druckte `geheim` und lief in
+  `/proc/self/ns/user` = Host-Namespace, also als echter Host-root. Neu
+  `Permission denied`, `ns/user` = der Namespace der Box. Der Weg ist
+  `nsenter -U`; nur als root, weil das Betreten CAP_SYS_ADMIN im Ziel
+  verlangt - ein unprivilegierter Aufrufer bleibt beim alten Aufruf ohne `-U`.
+- Aufraeumen: `run --rm -u 4321` als Nutzer 1000 hinterliess alt ein leeres
+  `store/boxes/u4321-<pid>` (7 auf 8 Verzeichnisse), neu 7 auf 7; der Fehler
+  aus userNamespaceMappings ruft jetzt cleanup().
+- Offen, mit dem alten Binary genauso: `exec` in eine rootless gestartete Box
+  bricht am ipc-Namespace ab, `nsenter: setns(): can't reassociate to namespace
+  'ipc': Operation not permitted`, Exit 1. Nicht von dieser Aenderung, Ticket
+  narwal-lv2.

@@ -189,13 +189,35 @@ func initExec(args []string, stderr *os.File) int {
 		return 2
 	}
 
-	// nsenter cannot enter a user namespace, so a box that runs as a named user
-	// takes the fallback path: only there can the ids be applied before the
-	// program starts.
+	// A root box would inherit the caller's supplementary groups through
+	// nsenter and the fallback alike (measured 07.12.2026: disk was readable
+	// inside). Clearing them here works for both paths, because this process is
+	// the one that execs or forks. An unprivileged caller keeps its own groups:
+	// setgroups needs a capability it does not have.
+	if spec.UID == 0 && spec.GID == 0 && os.Geteuid() == 0 {
+		if err := unixSetgroups(nil); err != nil {
+			fmt.Fprintf(stderr, "narwal exec: setgroups: %v\n", err)
+			return 1
+		}
+	}
+
+	// nsenter cannot enter a user namespace on behalf of a named user, so a box
+	// that runs as a named user takes the fallback path: only there can the ids
+	// be applied before the program starts. For a root box it can, and must:
+	// without -U the command runs in the host's user namespace as real root and
+	// reads what the box itself cannot (measured 07.12.2026: a 0640 file
+	// 1001:disk was readable through exec while run was denied).
 	if nsenter, err := exec.LookPath("nsenter"); err == nil && spec.UID == 0 && spec.GID == 0 {
-		argv := append([]string{nsenter,
-			"-t", strconv.Itoa(spec.PID),
-			"-m", "-u", "-i", "-p", "-n", "-w" + spec.Cwd, "--"}, spec.Argv...)
+		// -U only as root: joining a user namespace needs CAP_SYS_ADMIN in it,
+		// which an unprivileged caller does not have - for that caller the
+		// command already runs as itself, and the box adds nothing to reach.
+		joins := []string{"-m", "-u", "-i", "-p", "-n"}
+		if os.Geteuid() == 0 {
+			joins = append([]string{"-U"}, joins...)
+		}
+		argv := append([]string{nsenter, "-t", strconv.Itoa(spec.PID)},
+			append(joins, "-w"+spec.Cwd, "--")...)
+		argv = append(argv, spec.Argv...)
 		return syscallExec(argv, spec.Env, stderr)
 	}
 	return fallbackExec(spec, stderr)
