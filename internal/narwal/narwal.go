@@ -55,7 +55,8 @@ Commands:
                        one masquerade rule, so boxes can reach outside)
   net-down [--net NAME]
                        remove the bridge
-  compose [-f FILE] config | up [-d] [--no-build] | down | ps [--format=json]
+  compose [-f FILE] config | up [-d] [--no-build] | down
+          | ps [--format=json] | logs [SERVICE...] | exec SERVICE CMD [ARGS...]
                        read compose.yaml, start its services on their project
                        network (with DROP rules between networks, like docker)
                        and remove them again
@@ -141,7 +142,7 @@ var commandHelp = map[string]string{
 	"rmi":      "usage: narwal rmi IMAGE",
 	"version":  "usage: narwal version [--format json]",
 	"cache":    "usage: narwal cache ls | prune [MiB]",
-	"compose":  "usage: narwal compose [-f FILE] config | up [-d] [--no-build] | down | ps [--format=json]",
+	"compose":  "usage: narwal compose [-f FILE] config | up [-d] [--no-build] | down | ps [--format=json] | logs [SERVICE...] | exec SERVICE CMD [ARGS...]",
 	"network":  "usage: narwal network ls | create NAME [--subnet CIDR] | rm NAME",
 	"net-init": "usage: narwal net-init [--net NAME] [--subnet CIDR] [--egress]",
 	"net-down": "usage: narwal net-down [--net NAME]",
