@@ -87,9 +87,11 @@ the tests and builds pass, the tickets are filed and the tree is clean.
 5. **Verify** - `git status` ends clean, nothing left uncommitted
 6. **Hand off** - Provide context for the next session
 
-**The push is a separate step.** It waits for Martin's word in that session and
-marks the end of a finished section: the push starts CI, so CI checks one whole
-section instead of every commit. When he asks for it:
+**The push is a separate step, taken on his word.** Commits land locally as the
+work goes and stay local; a push happens when Martin says so in that session,
+which he does once a larger step of the work is finished. The wait is the point:
+a push starts CI, so CI checks one whole section instead of every commit. Until
+then the hand-off names the unpushed commits as such. When he asks for it:
 
 ```bash
 git pull --rebase
