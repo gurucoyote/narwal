@@ -133,3 +133,16 @@ func TestDistributionWithoutNarwal(t *testing.T) {
 		t.Fatalf("unclear message: %q", data)
 	}
 }
+
+// TestBuildTagIsNoTerminalFlag: in build, -t names the tag. A first version
+// looked at every "-t" and refused "narwal build -t x" with the terminal
+// sentence, which is how a Windows build could never name an image
+// (measured 07.12.2026).
+func TestBuildTagIsNoTerminalFlag(t *testing.T) {
+	if code, refused := refuseInteractive("narwal", []string{"build", "-t", "probe-img", `C:\\ctx`}, os.Stderr); refused {
+		t.Fatalf("build -t was refused with exit %d", code)
+	}
+	if _, refused := refuseInteractive("narwal", []string{"run", "-it", "alpine"}, os.Stderr); !refused {
+		t.Fatal("run -it was not refused")
+	}
+}

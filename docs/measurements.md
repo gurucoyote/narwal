@@ -836,3 +836,32 @@ reproduzierbar.
 Offen und ehrlich: das tar ist Bauausgabe und liegt nicht in git; ein Release muss
 `--embed` vor dem Windows-Bau laufen lassen. `wsl -d narwal` ohne Kommando hat
 keine Shell (by design, siehe Abschnitt "eine Distro ohne Shell").
+
+## narwal: /mnt/c in der Distro, also Windows-Dateien ohne Spiegeln (07.12.2026)
+
+Befund vorher: die Pfaduebersetzung (C:\x -> /mnt/c/x) gab es, aber /mnt/c war leer.
+WSL mountet C: nicht selbst, sondern ruft beim Start
+`/bin/mount --internal-only -t drvfs C: /mnt/c -o ...`; die schlanke Distro hatte
+kein mount, also blieb der Punkt leer (`wsl: Failed to mount C:\` bei jedem Start).
+
+Behoben mit akmeshs mount (internal/mount, 208 Zeilen, nur golang.org/x/sys):
+uebernommen, cmd/mount als /bin/mount ins Rootfs, leeres /etc/fstab dazu, /mnt
+angelegt. tgz 3668500 -> 4534480 Bytes (mount kostet 0,87 MB), narwal.exe 6,1 -> 7,0 MB.
+
+Am echten Ziel ueber Interop, Distro aus dem eingebetteten Rootfs:
+- `wsl: Failed to mount C:` und `Processing /etc/fstab ... failed` sind weg.
+- `narwal build -t probe-img 'C:\Users\...\narwal-ctx'` liest den Dockerfile und
+  COPY probe.txt aus Windows, baut, und `narwal run --rm --net host probe-img`
+  gibt `hallo-von-windows` aus. Ein Build-Kontext auf der Windows-Seite, ohne
+  dass etwas kopiert oder gespiegelt wird.
+- `narwal cp 'C:\...\probe.txt' box:/tmp/rein.txt` -> `exec box cat /tmp/rein.txt`
+  gibt `hallo-von-windows`.
+- `narwal cp box:/p.txt 'C:\...\raus.txt'` -> Datei liegt auf C:, Inhalt stimmt.
+
+Dabei ein zweiter echter Fehler gefunden: wslruns Terminal-Schutz hielt jedes
+`-t` fuer ein TTY-Flag und lehnte `narwal build -t x` mit der Terminal-Meldung ab;
+im Windows-Fall haette niemand je ein Image benennen koennen. Jetzt prueft er nur
+bei run und exec. Test: TestBuildTagIsNoTerminalFlag.
+
+Grenze: Schreibzugriff von /mnt/c in eine Box bleibt der Umweg ueber cp; ein
+Bind-Mount (-v) hat narwal auf beiden Seiten nicht, das ist keine Windows-Frage.

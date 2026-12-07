@@ -9,8 +9,9 @@
 # a shell would only be weight; the measurements that prove it are in
 # docs/measurements.md, "eine Distro ohne Shell" (07.12.2026).
 #
-# The contents are fixed: /bin/narwal (static), /etc/passwd, /etc/group, the CA
-# bundle for registry pulls, and empty /proc /dev /tmp /root /home/narwal.
+# The contents are fixed: /bin/narwal (static), /bin/mount, /etc/passwd,
+# /etc/group, the CA bundle for registry pulls, an empty fstab, and empty
+# /proc /dev /tmp /root /home/narwal /mnt.
 # Nothing from the home directory goes in - a previous build packed a pulled
 # image that way (docs/measurements.md, same section).
 set -eu
@@ -45,10 +46,18 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 root=$work/rootfs
 mkdir -p "$root"/bin "$root"/etc/ssl/certs "$root"/proc "$root"/dev "$root"/tmp \
-	"$root"/root "$root"/home/narwal "$root"/var/tmp
+	"$root"/root "$root"/home/narwal "$root"/var/tmp "$root"/mnt
 
 CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w" \
 	-o "$root/bin/narwal" ./cmd/narwal
+
+# WSL's /init mounts C: and the rest by calling /bin/mount for drvfs, so the
+# rootfs needs one. Without it /mnt/c stays empty and every Windows path narwal
+# is handed points at nothing (docs/measurements.md, "der C:-Mount").
+CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w" \
+	-o "$root/bin/mount" ./cmd/mount
+# An empty fstab keeps "mount -a" quiet at every start.
+: >"$root/etc/fstab"
 
 cp "$ca" "$root/etc/ssl/certs/ca-certificates.crt"
 printf 'root:x:0:0:root:/root:/bin/sh\nnarwal:x:1000:1000:narwal:/home/narwal:/bin/sh\n' >"$root/etc/passwd"

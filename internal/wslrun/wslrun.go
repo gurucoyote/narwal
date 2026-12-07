@@ -67,7 +67,14 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 // refuseInteractive stops -it and its spellings with a sentence instead of a hang.
 // wsl.exe only hands a terminal to the Linux side when the caller has a console;
 // what narwal does with a pty there is not measured yet (acmesh-4uu2).
+//
+// Only the commands that allocate a terminal are looked at: in build, -t names
+// the tag, and a first version refused "narwal build -t x" with the terminal
+// sentence (measured 07.12.2026).
 func refuseInteractive(cmd string, args []string, stderr *os.File) (int, bool) {
+	if len(args) == 0 || (args[0] != "run" && args[0] != "exec") {
+		return 0, false
+	}
 	for _, a := range args {
 		if a == "-it" || a == "-ti" || a == "--interactive" || a == "-t" || a == "--tty" {
 			fmt.Fprintf(stderr, "%s: %s needs a terminal, and handing one through wsl.exe is not measured yet\n", cmd, a)
