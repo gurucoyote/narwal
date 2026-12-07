@@ -3,6 +3,7 @@
 package mount
 
 import (
+	"os"
 	"reflect"
 	"testing"
 
@@ -47,5 +48,20 @@ func TestSplitOptionsClears(t *testing.T) {
 	flags, _ := splitOptions([]string{"ro,rw"})
 	if flags&unix.MS_RDONLY != 0 {
 		t.Errorf("flags = %#x, want MS_RDONLY cleared by rw", flags)
+	}
+}
+
+// A mount point that does not exist yet is created: a stick mounted after the
+// distribution started has no /mnt/<letter>.
+func TestEnsureTargetCreates(t *testing.T) {
+	dir := t.TempDir() + "/mnt/d"
+	if err := ensureTarget(dir); err != nil {
+		t.Fatalf("ensureTarget: %v", err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("the point was not created: %v", err)
+	}
+	if err := ensureTarget(dir); err != nil {
+		t.Fatalf("a second call must be quiet: %v", err)
 	}
 }

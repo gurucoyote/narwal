@@ -55,6 +55,9 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 	if code := ensureNarwal(cmd, distro, stderr); code != 0 {
 		return code
 	}
+	// A drive WSL did not mount is mounted before the call: WSL mounts fixed
+	// drives at start, a stick or card not at all.
+	ensureDrives(cmd, distro, args, stderr)
 	// The program is /bin/narwal itself, so the first word is the subcommand.
 	// cmd only names the caller in messages; it is this binary's own name.
 	argv := []string{"/bin/narwal"}
@@ -62,6 +65,44 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 		argv = append(argv, translate(a, distro))
 	}
 	return wsl.Run(distro, "root", argv, stdin, stdout, stderr)
+}
+
+// ensureDrives mounts the Windows drives the arguments name, when WSL has not.
+// WSL mounts fixed drives when the distribution starts; a stick or an SD card
+// stays out, and so does every drive that appears later, and a restart does not
+// change that (measured 07.12.2026: D: a USB stick and E: a card were
+// missing while C: was mounted; "wsl --terminate" left both out). Looked at
+// through \\wsl.localhost, so a drive that is already there costs no wsl.exe
+// call and no shell.
+func ensureDrives(cmd, distro string, args []string, stderr *os.File) {
+	for _, letter := range driveLetters(args) {
+		point := "/mnt/" + strings.ToLower(string(letter))
+		if _, err := os.Stat(`\\wsl.localhost\` + distro + `\mnt\` + strings.ToLower(string(letter))); err == nil {
+			continue
+		}
+		if code := wsl.Run(distro, "root", []string{"/bin/mount", "-t", "drvfs", string(letter) + ":", point}, nil, io.Discard, stderr); code != 0 {
+			fmt.Fprintf(stderr, "%s: %c: could not be mounted; network drives are no drvfs, so copy the files first\n", cmd, letter)
+		}
+	}
+}
+
+// driveLetters lists the drive letters the arguments name as Windows paths. A
+// colon alone is not enough: probe-img:latest and host:5000/name also have one,
+// so the separator after it decides.
+func driveLetters(args []string) []byte {
+	var out []byte
+	seen := map[byte]bool{}
+	for _, a := range args {
+		if len(a) < 3 || a[1] != ':' || (a[2] != '\\' && a[2] != '/') || !isDriveLetter(a[0]) {
+			continue
+		}
+		up := strings.ToUpper(string(a[0]))[0]
+		if !seen[up] {
+			seen[up] = true
+			out = append(out, up)
+		}
+	}
+	return out
 }
 
 // refuseInteractive stops -it and its spellings with a sentence instead of a hang.

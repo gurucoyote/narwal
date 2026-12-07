@@ -146,3 +146,12 @@ func TestBuildTagIsNoTerminalFlag(t *testing.T) {
 		t.Fatal("run -it was not refused")
 	}
 }
+
+// TestDriveLetters: only a letter, a colon and a separator name a drive.
+func TestDriveLetters(t *testing.T) {
+	got := driveLetters([]string{`D:\ctx`, `c:/x`, `probe-img:latest`, `localhost:5000/x`, `-t`, `E:\`})
+	want := []byte{'D', 'C', 'E'}
+	if string(got) != string(want) {
+		t.Fatalf("driveLetters = %q, want %q", got, want)
+	}
+}

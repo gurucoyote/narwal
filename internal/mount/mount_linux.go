@@ -98,6 +98,14 @@ var mountFlags = map[string]struct {
 	"loud":       {unix.MS_SILENT, true},
 }
 
+// ensureTarget creates a mount point and its parents when they are missing.
+func ensureTarget(target string) error {
+	if _, err := os.Stat(target); err == nil {
+		return nil
+	}
+	return os.MkdirAll(target, 0o755)
+}
+
 // splitOptions turns a comma list into a flag word and the remaining data
 // string, the way mount(8) does.
 func splitOptions(list []string) (uintptr, string) {
@@ -185,6 +193,16 @@ func Run(args []string, stdin *os.File, stdout, stderr *os.File) int {
 	}
 	source, target := pos[0], pos[1]
 	optString := strings.Join(options, ",")
+
+	// A target that does not exist yet is created. WSL makes /mnt/c at every
+	// start, but a drive mounted later - a stick plugged in after the
+	// distribution started - has no directory, and the mount then fails with a
+	// message about the filesystem instead of the missing point (measured
+	// 07.12.2026: "mount: 9p: no such file or directory" for D:).
+	if err := ensureTarget(target); err != nil {
+		fmt.Fprintf(stderr, "mount: %s: %v\n", target, err)
+		return 1
+	}
 
 	// The WSL case, and the reason this command exists.
 	if fsType == "drvfs" {

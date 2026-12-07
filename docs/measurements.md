@@ -865,3 +865,38 @@ bei run und exec. Test: TestBuildTagIsNoTerminalFlag.
 
 Grenze: Schreibzugriff von /mnt/c in eine Box bleibt der Umweg ueber cp; ein
 Bind-Mount (-v) hat narwal auf beiden Seiten nicht, das ist keine Windows-Frage.
+
+## narwal: Wechsel- und Netzlaufwerke (07.12.2026)
+
+Frage: geht ein Build von einem USB-Stick? Windows meldet hier C: (fest), D:
+(Wechsel, USB-Stick), E: (Wechsel), W:/X:/Z: (Netz). In der narwal-Distro war
+nur /mnt/c da; `wsl --terminate narwal` aenderte daran nichts. WSL haengt beim
+Start nur feste Laufwerke ein, Wechselmedien nicht.
+
+Ein Nachmount zur Laufzeit gelingt: `/bin/mount -t drvfs D: /mnt` hat /mnt zum
+Stick gemacht. Er scheiterte zuerst nur am Zielpunkt ("/mnt/d fehlt"), weil
+WSL den Punkt beim Start anlegt und ein nachgemountetes Laufwerk keinen hat.
+
+Behoben in zwei kleinen Schritten:
+- `internal/mount`: ein fehlender Zielpunkt wird angelegt (ensureTarget), dann
+  haengt mount.drvfs wie bei C:.
+- `internal/wslrun`: die Argumente werden auf Windows-Pfade geprueft; fuer jedes
+  Laufwerk, das in der Distro fehlt (Blick ueber \\wsl.localhost, ohne shell),
+  wird `/bin/mount -t drvfs <X>: /mnt/<x>` nachgeholt. Probe vor dem Befehl, kein
+  zweiter Lauf. Scheitert das (Netzlaufwerk), kommt eine Zeile statt eines
+  stillen Fehlers.
+
+Gemessen am Ziel, Distro aus dem eingebetteten Rootfs:
+- `narwal build -t x 'D:\'` vorher: `stat /mnt/d: no such file or directory`;
+  jetzt: `open /mnt/d/Dockerfile: no such file or directory` - das Laufwerk ist
+  da, nur der Dockerfile fehlt.
+- `narwal build -f 'D:\code.py' -t x 'D:\'` liest die Datei vom Stick und bricht
+  erst am Inhalt ab: `code.py: line 11: unknown instruction import`. Eine Datei
+  vom Wechseldatentraeger, ohne Kopie.
+- `narwal build -t x 'W:\'` (Netz): mount scheitert (`9p: host is down`), danach
+  die Zeile "W: could not be mounted; network drives are no drvfs, so copy the
+  files first". Grenze, ehrlich genannt.
+
+Grenze: der Blick ueber \\wsl.localhost ist der Vorab-Test; wenn er selbst
+scheitert (Dienst aus), wird trotzdem mount versucht, statt den Befehl zu
+verweigern.
