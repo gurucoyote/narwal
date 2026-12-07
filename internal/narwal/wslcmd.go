@@ -24,6 +24,8 @@ Commands here, about the distribution:
   wslconf [--path FILE] [--user NAME] [--hostname NAME] [--systemd]
           [--no-interop] [--no-automount]
                        write /etc/wsl.conf inside a running distribution
+  wsl-mount [DRIVE ...] mount the Windows drives WSL left out (a USB stick,
+                       an SD card); without arguments A: to Z: are tried
 
 Every other command is handed to the distribution and answered there.
 `
@@ -33,7 +35,7 @@ Every other command is handed to the distribution and answered there.
 // once from an init, before any command runs; without it wsl-init asks for --tar.
 func SetDistroTar(b []byte) { wslcmd.SetEmbeddedTar(b) }
 
-// runWSL answers the five commands that manage the distribution itself. They
+// runWSL answers the commands that manage the distribution itself. They
 // are about a distribution, not inside one, which is why they run where the
 // caller is instead of being handed over. The second result says whether the
 // name was one of them.
@@ -49,6 +51,8 @@ func runWSL(sub string, rest []string, stdin, stdout, stderr *os.File) (int, boo
 		return wslcmd.Delete(rest, stdin, stdout, stderr), true
 	case "wslconf":
 		return wslcmd.Conf(rest, stdout, stderr), true
+	case "wsl-mount":
+		return wslcmd.MountDrives(rest, stdout, stderr), true
 	}
 	return 0, false
 }

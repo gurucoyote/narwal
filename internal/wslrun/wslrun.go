@@ -81,7 +81,7 @@ func ensureDrives(cmd, distro string, args []string, stderr *os.File) {
 			continue
 		}
 		if code := wsl.Run(distro, "root", []string{"/bin/mount", "-t", "drvfs", string(letter) + ":", point}, nil, io.Discard, stderr); code != 0 {
-			fmt.Fprintf(stderr, "%s: %c: could not be mounted; network drives are no drvfs, so copy the files first\n", cmd, letter)
+			fmt.Fprintf(stderr, "%s: %c: could not be mounted; a drive that is not connected stays out\n", cmd, letter)
 		}
 	}
 }

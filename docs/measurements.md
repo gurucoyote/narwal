@@ -893,9 +893,13 @@ Gemessen am Ziel, Distro aus dem eingebetteten Rootfs:
 - `narwal build -f 'D:\code.py' -t x 'D:\'` liest die Datei vom Stick und bricht
   erst am Inhalt ab: `code.py: line 11: unknown instruction import`. Eine Datei
   vom Wechseldatentraeger, ohne Kopie.
-- `narwal build -t x 'W:\'` (Netz): mount scheitert (`9p: host is down`), danach
-  die Zeile "W: could not be mounted; network drives are no drvfs, so copy the
-  files first". Grenze, ehrlich genannt.
+- Netzlaufwerke sind KEIN Sonderfall: `narwal wsl-mount` hat X: (ein verbundenes
+  Netzlaufwerk) eingehaengt, und `narwal build -t x 'X:\'` findet /mnt/x. W:
+  scheiterte nur, weil die Freigabe gerade nicht verbunden war (`9p: host is
+  down`); die Zeile heisst jetzt "a drive that is not connected stays out".
+  Eine erste Fassung behauptete, Netzlaufwerke seien kein drvfs - das war falsch.
+- `narwal wsl-mount` ohne Argumente probiert A: bis Z: und nennt, was haengt:
+  `C: at /mnt/c`, `D: at /mnt/d`, `X: at /mnt/x`.
 
 Grenze: der Blick ueber \\wsl.localhost ist der Vorab-Test; wenn er selbst
 scheitert (Dienst aus), wird trotzdem mount versucht, statt den Befehl zu

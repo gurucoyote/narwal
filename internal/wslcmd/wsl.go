@@ -1,5 +1,6 @@
 // Package wslcmd carries the commands that manage the WSL distribution narwal is
-// handed through to: wsl-init, wsl-list, wsl-default and wsl-delete.
+// handed through to, plus wsl-mount for the drives WSL leaves out:
+// wsl-init, wsl-list, wsl-default, wsl-delete, wslconf and wsl-mount.
 //
 // They are separate commands and not one "wsl" with sub-commands, because the
 // binary is a flat list of names everywhere else: one name, one help text, one
@@ -281,6 +282,59 @@ func List(args []string, stdout, stderr io.Writer) int {
 			mark = "*"
 		}
 		fmt.Fprintf(stdout, "%s %-24s %-12s %d\n", mark, d.Name, d.State, d.Version)
+	}
+	return 0
+}
+
+// mountUsage explains wsl-mount.
+const mountUsage = `usage: narwal wsl-mount [DRIVE ...]
+
+Mount the Windows drives WSL left out. WSL mounts fixed drives when the
+distribution starts; a USB stick or an SD card stays out, and so does a drive
+that appears later. Without arguments every letter from A: to Z: is tried and
+only what was mounted is named. A drive that is not connected - a network share
+with no server, a card reader without a card - stays out; nothing to do.
+`
+
+// MountDrives mounts the Windows drives WSL did not, so narwal can read them.
+// Called by hand, and from the Windows route before a command that names a
+// path on such a drive (internal/wslrun).
+func MountDrives(args []string, stdout, stderr io.Writer) int {
+	var o options
+	if err := parse(args, &o); err != nil {
+		if _, ok := err.(helpRequest); ok {
+			fmt.Fprint(stdout, mountUsage)
+			return 0
+		}
+		fmt.Fprintf(stderr, "wsl-mount: %v\n%s", err, mountUsage)
+		return 2
+	}
+	distro, err := wsl.Resolve(o.name)
+	if err != nil {
+		fmt.Fprintf(stderr, "wsl-mount: %v\n", err)
+		return 1
+	}
+	letters := o.rest
+	if len(letters) == 0 {
+		for c := 'a'; c <= 'z'; c++ {
+			letters = append(letters, string(c))
+		}
+	}
+	mounted := 0
+	for _, l := range letters {
+		letter := strings.ToUpper(strings.TrimSuffix(l, ":"))
+		if len(letter) != 1 || letter[0] < 'A' || letter[0] > 'Z' {
+			fmt.Fprintf(stderr, "wsl-mount: %q is no drive letter\n", l)
+			return 2
+		}
+		point := "/mnt/" + strings.ToLower(letter)
+		if code := wsl.Run(distro, "root", []string{"/bin/mount", "-t", "drvfs", letter + ":", point}, nil, io.Discard, io.Discard); code == 0 {
+			mounted++
+			fmt.Fprintf(stdout, "%s: at %s\n", letter, point)
+		}
+	}
+	if mounted == 0 {
+		fmt.Fprintln(stderr, "wsl-mount: no drive could be mounted; one that is not connected stays out")
 	}
 	return 0
 }

@@ -77,6 +77,8 @@ Windows (WSL):
   wslconf [--path FILE] [--user NAME] [--hostname NAME] [--systemd]
           [--no-interop] [--no-automount]
                        write /etc/wsl.conf inside a running distribution
+  wsl-mount [DRIVE ...] mount the Windows drives WSL left out (a USB stick,
+                       an SD card); without arguments A: to Z: are tried
 
 Flags of run:
   --name NAME          name the box (default: generated)
