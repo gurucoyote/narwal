@@ -16,6 +16,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/gurucoyote/narwal/internal/version"
 )
 
 // usage is the help text. It names the flags the code really reads.
@@ -113,11 +115,8 @@ Environment:
   NARWAL_ROOT          store directory (default: $HOME/.cache/narwal)
 `
 
-// Version is what "narwal version" reports; keep it in step with the stage.
-const Version = "0.1.0"
-
 func versionString() string {
-	return "narwal " + Version
+	return version.Line("narwal")
 }
 
 // commandHelp is what "narwal CMD --help" prints: one line per command, in the

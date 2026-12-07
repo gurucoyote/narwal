@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/gurucoyote/narwal/internal/version"
 )
 
 // The JSON shapes here follow Docker's documented --format json: one JSON
@@ -353,7 +355,7 @@ func runVersion(args []string, stdout, stderr *os.File) int {
 		fmt.Fprintln(stdout, versionString())
 		return 0
 	}
-	half := versionHalf{Version: Version, APIVersion: "1.0", GoVersion: runtime.Version(),
+	half := versionHalf{Version: version.Get(), APIVersion: "1.0", GoVersion: runtime.Version(),
 		Os: runtime.GOOS, Arch: runtime.GOARCH}
 	return printJSONLine(stdout, versionEntry{Client: half, Server: half})
 }
