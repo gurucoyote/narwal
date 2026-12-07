@@ -1081,3 +1081,29 @@ er war, das Programm startet eine Ebene tiefer (`keepIDAttr`).
 - `exec` in eine keep-id-Box als uid 1000: `narwal exec: setns(mnt): operation
   not permitted`, Exit 1 - derselbe offene Punkt wie bei jeder rootless Box
   (narwal-lv2), nur eine Stufe frueher.
+
+## narwal: exec als normaler Nutzer, und das Arbeitsverzeichnis (07.12.2026)
+
+Umgebung: WSL2 Alpine, Kernel 6.18.58.1, Box von uid 1000 gestartet.
+
+- Alt (v0.1.0): `narwal exec <box> id` als uid 1000 ->
+  `nsenter: setns(): can't reassociate to namespace 'ipc': Operation not
+  permitted`, Exit 1. Ohne `-U` tritt nsenter dem User-Namespace nicht bei, also
+  fehlt das CAP_SYS_ADMIN fuer mnt/ipc/pid.
+- `nsenter -t PID -U -m -u -i -p -n` als uid 1000: `nsenter: setgroups:
+  Operation not permitted` - busybox will nach dem Beitritt die Gruppen setzen,
+  und das verbietet der Namespace.
+- `nsenter -t PID -U --preserve-credentials -m -u -i -p -n -- id` als uid 1000:
+  `uid=0(root) gid=0(root) groups=0(root)`, Exit 0. Der Kernel laesst einen
+  unprivilegierten Nutzer in den User-Namespace, dessen Eigentuemer seine euid
+  ist; darin ist er root und kommt an die uebrigen Namespaces.
+- Neu: dieselbe Probe mit narwal -> `uid=0(root) gid=0(root) groups=0(root)`,
+  Exit 0; eine Box von uid 1000, Schreiben in den Bind-Mount, Datei aussen 1000.
+- Arbeitsverzeichnis: busybox-nsenter chdir't VOR dem Beitritt. `-w/tmp` landet
+  deshalb im Host-Verzeichnis: `.` hatte die Host-Inode (73730) statt der des
+  Box-Verzeichnisses (5394883), und `ls /tmp/hostmark` im Host-Verzeichnis war
+  aus dem Prozess nicht sichtbar. Mit `-w/proc/<pid>/root/tmp` stimmt beides
+  (Inode 5394883, `pwd` = /tmp). narwal rechnet den Pfad jetzt so um.
+- keep-id-Box: exec landet eine Ebene hoeher, also als Box-Root, und sagt es auf
+  stderr (`keep-id box: the command runs as the box's root, not as uid 1212`);
+  das Programm im inneren Namespace bleibt 1212.

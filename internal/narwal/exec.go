@@ -218,20 +218,55 @@ func initExec(args []string, stderr *os.File) int {
 	// reads what the box itself cannot (measured 07.12.2026: a 0640 file
 	// 1001:disk was readable through exec while run was denied).
 	rootBox := spec.UID == 0 && spec.GID == 0
-	if nsenter, err := exec.LookPath("nsenter"); err == nil && rootBox {
-		// -U only as root: joining a user namespace needs CAP_SYS_ADMIN in it,
-		// which an unprivileged caller does not have - for that caller the
-		// command already runs as itself, and the box adds nothing to reach.
-		joins := []string{"-m", "-u", "-i", "-p", "-n"}
-		if os.Geteuid() == 0 {
-			joins = append([]string{"-U"}, joins...)
+	if nsenter, err := exec.LookPath("nsenter"); err == nil && (rootBox || spec.KeepID) {
+		joins := nsenterJoins(os.Geteuid())
+		if spec.KeepID && !rootBox {
+			// The program runs one user namespace deeper than this one, and
+			// that namespace answers only to the box's own root.
+			fmt.Fprintf(stderr, "narwal exec: keep-id box: the command runs as the box's root, not as uid %d\n", spec.UID)
 		}
+		// BusyBox nsenter chdir's BEFORE it joins the namespaces, so a plain
+		// -w/tmp lands on the HOST's /tmp - "." then points outside the box
+		// (measured 07.12.2026: the inode was the host's, the marker in the
+		// host directory was invisible to the box's own /tmp). Going through
+		// /proc/<pid>/root resolves the box's directory in the host's
+		// namespace; after the joins "." is that very directory.
+		cwd := spec.Cwd
+		if cwd == "" {
+			cwd = "/"
+		}
+		boxCwd := boxCwdOf(spec.PID, cwd)
 		argv := append([]string{nsenter, "-t", strconv.Itoa(spec.PID)},
-			append(joins, "-w"+spec.Cwd, "--")...)
+			append(joins, "-w"+boxCwd, "--")...)
 		argv = append(argv, spec.Argv...)
 		return syscallExec(argv, spec.Env, stderr)
 	}
 	return fallbackExec(spec, stderr)
+}
+
+// nsenterJoins is the flag list for entering a box. Root may join the user
+// namespace outright. An unprivileged caller may join the one its own euid owns
+// - that is how the box was created - and is root inside it, which is what makes
+// the mount, ipc and pid namespaces behind it reachable at all (measured
+// 07.12.2026; before that, exec as a normal user died on 'ipc: Operation not
+// permitted'). --preserve-credentials keeps nsenter from calling setgroups,
+// which such a namespace forbids.
+func nsenterJoins(euid int) []string {
+	joins := []string{"-m", "-u", "-i", "-p", "-n"}
+	if euid == 0 {
+		return append([]string{"-U"}, joins...)
+	}
+	return append([]string{"-U", "--preserve-credentials"}, joins...)
+}
+
+// boxCwdOf is the box's working directory as seen from the HOST: BusyBox
+// nsenter chdir's before it joins the namespaces, so a plain path would land in
+// the host's tree and "." would point outside the box.
+func boxCwdOf(pid int, cwd string) string {
+	if cwd == "" {
+		cwd = "/"
+	}
+	return "/proc/" + strconv.Itoa(pid) + "/root" + cwd
 }
 
 // fallbackExec joins the box's namespaces without nsenter and runs the command
@@ -292,10 +327,13 @@ func fallbackExec(spec execSpec, stderr *os.File) int {
 	cmd.Env = spec.Env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if spec.KeepID {
-		// Same trick as a start: the command gets the id the box runs as in a
-		// second namespace, because the caller IS that id only there.
-		cmd.SysProcAttr = keepIDAttr(userIDs{UID: spec.UID, GID: spec.GID})
-	} else if spec.UID != 0 || spec.GID != 0 {
+		// The command would have to enter the box's user namespace, and setns
+		// on CLONE_NEWUSER fails from a multi-threaded Go process; nsenter
+		// exists for exactly this and is checked before this path.
+		fmt.Fprintln(stderr, "narwal exec: a keep-id box can only be entered with nsenter installed")
+		return 1
+	}
+	if spec.UID != 0 || spec.GID != 0 {
 		// The child drops the ids itself; doing it with setuid here would also
 		// take the capability to wait for it, and the forward of signals.
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{

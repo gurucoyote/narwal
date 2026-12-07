@@ -117,8 +117,8 @@ What it does not give you:
   cannot run this way - use the unprivileged variant (nginx-unprivileged, 8080)
 - no root inside the program's namespace, so it cannot mount, bind low ports or
   chown files to another id
-- `narwal exec` into such a box does not work yet: joining a running box's
-  namespaces as an unprivileged caller fails (tracked as narwal-lv2)
+- `narwal exec` enters the box one level higher: it runs as the box's root
+  (id 0), not as the id the program runs with, and says so
 
 No /etc/subuid, newuidmap or newgidmap is involved; unprivileged user namespaces
 have to be enabled on the host.
