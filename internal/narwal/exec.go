@@ -149,10 +149,7 @@ rest:
 	f.Close()
 
 	exe := "/proc/self/exe"
-	childArgs := []string{"__exec", f.Name()}
-	if real, err := os.Readlink(exe); err != nil || filepath.Base(real) != "narwal" {
-		childArgs = append([]string{"narwal"}, childArgs...)
-	}
+	childArgs := selfArgs("__exec", f.Name())
 	cmd := exec.Command(exe, childArgs...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	if err := cmd.Run(); err != nil {

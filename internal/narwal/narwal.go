@@ -173,6 +173,30 @@ func onlyWords(verb string, args []string, stderr *os.File) bool {
 	return true
 }
 
+// embeddedIn reports whether this process was started in the embedded form,
+// "akmesh narwal ...": akmesh hands narwal the command word in argv and calls
+// Run with the rest, so the second word is the whole answer.
+//
+// The name of the file on disk says nothing about it, and guessing from that
+// name turned a renamed release artefact into "unknown command narwal"
+// (narwal-l90, measured 08.12.2026: /tmp/nb2/narwal-014 started a box, the box
+// re-executed itself with a "narwal" in front, and the standalone dispatcher
+// knew no such command).
+func embeddedIn(argv []string) bool {
+	return len(argv) > 1 && argv[1] == "narwal"
+}
+
+// selfArgs is the argument list for re-executing this binary with one of the
+// internal commands: the embedded form needs the "narwal" word in front because
+// akmesh's dispatcher strips it, the standalone form must not have it because
+// narwal's own dispatcher does not.
+func selfArgs(args ...string) []string {
+	if embeddedIn(os.Args) {
+		return append([]string{"narwal"}, args...)
+	}
+	return args
+}
+
 // Run is the entry point the akmesh binary reaches for "narwal".
 func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {

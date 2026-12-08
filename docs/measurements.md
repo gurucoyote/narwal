@@ -1171,3 +1171,23 @@ Umgebung: WSL2 Alpine, Kernel 6.18.58.1, Aufrufer uid 1000.
   `narwal: unknown command "narwal"`, Exit 2. `exec.go:153` und
   `forward.go:142` erkennen am Basisnamen `narwal`, ob narwal eingebettet
   laeuft; jede Umbenennung kippt das (Ticket narwal-l90).
+
+## narwal: der Namensfallstrick beim Selbst-Re-Exec ist weg (08.12.2026)
+
+- Vorher (v0.1.4): eine Release-Datei als `narwal-014` gestartet brach mit
+  `narwal: unknown command "narwal"`, Exit 2. Ursache: `exec.go`,
+  `start.go` und `forward.go` lasen `/proc/self/exe` und haengten `narwal` als
+  erstes Argument an, sobald der Basisname nicht `narwal` war - die Erkennung
+  fuer den eingebetteten Fall, geraten am Dateinamen.
+- Neu: `embeddedIn(os.Args)` in narwal.go. Eingebettet heisst genau dann, wenn
+  das zweite Wort `narwal` ist - akmesh ruft `narwal.Run` aus
+  `Commands["narwal"]` (internal/tools/registry_linux.go:33), sein argv ist
+  `akmesh narwal ...`. Acht Faelle in argv_test.go, darunter beide neuen
+  Bruchstellen.
+- Proben als uid 1000 mit `/tmp/nb2/narwal-014` (Versionsnummer im Dateinamen,
+  der Fall der kaputt war): `run --rm alpine sh -c id` -> `uid=0(root)`, Exit 0;
+  `--userns=keep-id -u 1212` -> `uid=1212 gid=1212`; `exec` in eine Box ->
+  `uid=0(root)`, Exit 0. Ebenso ueber einen Symlink namens `boxrun`.
+- Als root mit demselben umbenannten Binary: `run -d --net boxnet -p
+  18083:8080` legt `forward-18083.log` an, der Port nimmt Verbindungen an, ein
+  `__forward`-Prozess laeuft - also funktioniert auch der dritte Selbst-Re-Exec.

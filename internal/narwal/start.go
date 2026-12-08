@@ -64,10 +64,7 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 	// a first attempt with os.Args[0] started the child with "__init", which the
 	// dispatcher refused as an unknown command. /proc/self/exe is the file.
 	exe := "/proc/self/exe"
-	childArgs := []string{"__init", dir}
-	if real, err := os.Readlink(exe); err != nil || filepath.Base(real) != "narwal" {
-		childArgs = append([]string{"narwal"}, childArgs...)
-	}
+	childArgs := selfArgs("__init", dir)
 	// A box that runs in the foreground writes where the caller looks, and into
 	// its log as well: "narwal logs NAME" works for a detached box and for one
 	// that just ended, and a foreground run must not swallow the program's

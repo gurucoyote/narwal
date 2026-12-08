@@ -137,11 +137,8 @@ func publishPorts(dir, boxIP string, ports []string, pid int, stderr *os.File) e
 		}
 		probe.Close()
 
-		argv := []string{"__forward", "--listen", listen,
-			"--target", net.JoinHostPort(boxIP, boxPort), "--pid", strconv.Itoa(pid)}
-		if real, err := os.Readlink("/proc/self/exe"); err != nil || filepath.Base(real) != "narwal" {
-			argv = append([]string{"narwal"}, argv...)
-		}
+		argv := selfArgs("__forward", "--listen", listen,
+			"--target", net.JoinHostPort(boxIP, boxPort), "--pid", strconv.Itoa(pid))
 		c := exec.Command("/proc/self/exe", argv...)
 		// The forwarder outlives this call in detach mode. Handing it our own
 		// stderr would keep the caller's pipe open and make "narwal run -d | ..."
