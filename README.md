@@ -38,10 +38,10 @@ both speak Docker's formats, and both are far ahead of narwal in what they can
 do. narwal takes the idea, not the code - no line is shared, and NOTICE lists
 everything that is linked.
 
-What differs, and stays different: Go instead of Rust, no macOS build, no signed
-releases, no seccomp profile, and one id per box instead of subuids. What both
-have solved and narwal still has open is written down, with dates and versions,
-in docs/inspirationen.md.
+What differs, and stays different: Go instead of Rust, no macOS build, no
+allowlist of syscalls (the deny list is short and narwal's own), and one id per
+box instead of subuids. What both have solved and narwal still has open is
+written down, with dates and versions, in docs/inspirationen.md.
 
 ## What the command does
 

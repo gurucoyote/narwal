@@ -60,8 +60,10 @@ dort zuerst.
 
 - Die Linie ist bestätigt: kein Daemon, ein statisches Binary, fremde Formate
   lesen statt eigene zu erfinden.
-- Bei drei offenen Punkten gibt es dort schon eine Antwort: seccomp und
-  Capabilities (kern 0.62), signierte Releases (kern 0.56), Startzeit auf WSL
-  ohne systemd (kern 0.62).
+- Bei drei Punkten gab es dort schon eine Antwort; zwei sind seit 08.12.2026 bei
+  uns umgesetzt: signierte Prüfsummen (Vorbild kern 0.56) und eine seccomp-
+  Denylist (Vorbild kern 0.62, bei uns kürzer und ohne Allowlist-Umbau). Offen
+  bleibt die Allowlist mit AUDIT-Modus und der Blick auf Startzeit und
+  Capabilities.
 - narwal bleibt bei Go und bei einer id ohne Sub-IDs; beides steht im README als
   Unterschied, nicht als Lücke.

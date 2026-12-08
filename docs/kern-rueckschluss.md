@@ -36,24 +36,25 @@ weiter, mit einem ausdrücklichen Opt-in (`inherit_env`) für den, der die
 Umgebung wirklich will. Ein solches `--env-inherit` fehlt uns; niemand hat es
 bisher gebraucht, und die Voreinstellung muss "nichts" bleiben.
 
-## 2. exec als Nutzer der Box, nicht als root (P2, offen)
+## 2. exec als Nutzer der Box, nicht als root (erledigt 08.12.2026)
 
 kern 0.56.0 hat die Voreinstellung gedreht: `kern exec <box>` läuft als der
 Nutzer der Box (Image-`USER` oder `--user`), Root nur mit `-u root` - mit einer
 eigenen "Changed behaviour"-Zeile für die Skripte, die das bricht. Docker macht
 es genauso.
 
-narwal macht es anders: exec landet als Box-Root, bei keep-id sogar mit einer
-Warnung auf stderr ("runs as the box's root, not as uid 1212"). Für den Alltag
-ist das der falsche Standard - ein `exec` soll dieselbe Identität haben wie das
-Programm, sonst schreibt es Dateien, die dem Programm nicht gehören.
+narwal machte es anders: exec landete als Box-Root, bei keep-id sogar mit einer
+Warnung auf stderr ("runs as the box's root, not as uid 1212"). Das ist jetzt
+gedreht: `narwal exec` läuft als die id des Images, `exec -u root` bricht aus.
 
-Der Weg dafür ist bekannt: nsenter kennt `-S UID` und `-G GID`. Bei einer
-keep-id-Box ist es einen Schritt mehr, weil dort der Nutzer eine Namespace-Ebene
-tiefer lebt; die innere Map gehört dem Aufrufer, also ist der Beitritt von außen
-möglich, nur nicht über den Init-PID.
+Der Weg war nicht das naheliegende `nsenter -S`: gemessen scheitert setuid auf
+1212 im äußeren Namespace (EINVAL) und der direkte Beitritt in den inneren
+Namespace am ipc ("Operation not permitted"). Es geht über eine Kette (nsenter
+tritt als Box-Root ein, narwal reist über einen Deskriptor mit, das Programm
+startet eine Namespace-Ebene tiefer), siehe docs/measurements.md.
 
-## 3. seccomp ist bei kern kein Zusatz, sondern die Voreinstellung (P2, offen)
+## 3. seccomp ist bei kern kein Zusatz, sondern die Voreinstellung (teilweise übernommen
+08.12.2026)
 
 `crates/kern-isolation/src/seccomp.rs` ist die lehrreichste Datei im Repo:
 
@@ -72,21 +73,21 @@ möglich, nur nicht über den Init-PID.
   der nur protokolliert, was eine Allowlist verweigern würde, damit man das Delta
   erst misst und dann umschaltet.
 
-narwal hat nichts davon: gemessen ist `Seccomp` in einer Box identisch zum Host.
-Eine Box mit `curl` im Netz, die `ptrace`, `bpf` oder Kernelmodule laden darf,
-ist gegenüber dem Aufrufer nicht abgeschirmt, sie ist er. Für akmesh, wo Agenten
-fremden Code in Boxen laufen lassen, ist das der größte offene Punkt.
+narwal hatte nichts davon: `Seccomp` in einer Box war identisch zum Host. Seit
+08.12.2026 läuft eine kurze Denylist mit EPERM (kein Allowlist-Umbau, kein
+AUDIT-Modus - dafür fehlt die Bilderbreite, um das Delta zu messen). Was daraus
+noch offen ist: die Allowlist mit AUDIT-Modus, wie kern sie hat.
 
-## 4. Releases signieren, nicht nur Prüfsummen (P3, offen)
+## 4. Releases signieren, nicht nur Prüfsummen (erledigt 08.12.2026)
 
 kern 0.56.0: jede Datei mit minisign signiert, das WSL-Rootfs byte-gleich zum
 Release, `install.sh` verweigert eine ungesicherte Version, `install.ps1` sagt
 dateiweise, was geprüft wurde.
 
-narwal hat `SHA256SUMS` und sonst nichts. Eine Prüfsumme schützt gegen einen
-kaputten Download, nicht gegen einen, der sie mitliefert. Der Aufwand ist klein:
-Signatur der `SHA256SUMS` im Workflow, ein öffentlicher Schlüssel im README, und
-der Prüfschritt in der Release-Doku.
+narwal hatte `SHA256SUMS` und sonst nichts. Seit 08.12.2026 trägt sie eine
+OpenSSH-Signatur (`SHA256SUMS.sig`), der öffentliche Schlüssel steht in
+docs/release-allowed-signers. minisign wurde verworfen, weil das 2.x minisign
+Schlüssel schreibt, die das minisign der Paketquellen nicht prüfen kann.
 
 ## 5. Voreinstellungen ändern heißt: sie ankündigen (Muster, übernommen)
 
