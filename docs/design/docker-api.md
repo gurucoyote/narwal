@@ -70,9 +70,30 @@ Zwei Messungen haben die Form bestimmt, nicht die Vermutung:
   die CLI hängt sich an, bevor sie startet. Ein Handler, der erst auf den Start
   wartet und dann umschaltet, verklemmt beide.
 
-Dazu eine Grenze, die aus narwal folgt: `NetworkMode` außer `none` und
-`default` wird beim `create` mit Grund abgelehnt - eine Box ohne Netz, während
-das Werkzeug eines erwartet, wäre die stille Lüge, die diese API vermeidet.
+Dazu eine Grenze, die aus narwal folgt: ein `NetworkMode`, den narwal nicht
+bedient (`host`, `container:...`, ein Netzname), wird beim `create` mit Grund
+abgelehnt - eine Box ohne Netz, während das Werkzeug eines erwartet, wäre die
+stille Lüge, die diese API vermeidet.
+
+Schritt 4, Netz und Ports (08.12.2026): `create` mit `NetworkMode: bridge`
+setzt die Box auf das Netz aus `narwal net-init` (docker nennt es `bridge`),
+`HostConfig.PortBindings` wird zu narwals `HOST:BOX`-Liste, und `start` holt die
+Adresse vor dem Start (reconcile, dann `allocateOn` unter dem Netz-Lock) - sonst
+verweigert die Init den Start ohne Adresse. `docker network ls` und
+`network inspect` beantworten die vorhandenen Netze, `network create` wird mit
+Grund abgelehnt (ein Netz ist eine Bridge mit Subnetz und braucht root).
+
+Gemessen mit dem docker-CLI (root, eigenes Netz 10.44.0.0/16):
+`docker run -d --name web -p 8080:80 alpine ...` -> `curl 127.0.0.1:8080`
+liefert die Seite der Box, `docker port web` -> `80/tcp -> 0.0.0.0:8080`,
+`docker inspect` -> `bridge ip=10.44.0.2`, `docker ps` -> `Up 2s|80/tcp`, und
+eine zweite Box mit `--network bridge` erreicht 10.44.0.2 direkt. Nach `rm` ist
+die Adresse wieder frei (`boxes: {}`).
+
+Eine Regel fiel dabei auf: die docker-CLI schickt für `docker run -p 8080:80`
+`NetworkMode: "default"` UND PortBindings. "default" allein heißt bei narwal
+kein Netz; sobald ein Port genannt ist, ist das eine Anfrage nach einem Netz,
+und die Box landet auf der Bridge. `none` plus Ports wird mit Grund abgelehnt.
 
 Zwei Grenzen, die bleiben: Logs sind reine stdout-Rahmen, weil eine Box beide
 Ströme in eine Datei schreibt; und der Socket hat 0600, weil es keine

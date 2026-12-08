@@ -24,6 +24,30 @@ import (
 // apiCreateBody is the part of docker's create request narwal reads. Fields
 // outside it are checked by apiRefuseCreate and answered with a reason instead
 // of being dropped: an ignored Memory limit is a lie about the box.
+type apiPortBinding struct {
+	HostIP   string `json:"HostIp"`
+	HostPort string `json:"HostPort"`
+}
+
+type apiHostConfig struct {
+	Binds        []string `json:"Binds"`
+	NetworkMode  string   `json:"NetworkMode"`
+	Privileged   bool     `json:"Privileged"`
+	Memory       int64    `json:"Memory"`
+	NanoCpus     int64    `json:"NanoCpus"`
+	Devices      []any    `json:"Devices"`
+	CgroupParent string   `json:"CgroupParent"`
+	PidMode      string   `json:"PidMode"`
+	IpcMode      string   `json:"IpcMode"`
+	CapAdd       []string `json:"CapAdd"`
+	// PortBindings is docker's map from "80/tcp" to the host ports; narwal
+	// forwards tcp the way its own -p does.
+	PortBindings  map[string][]apiPortBinding `json:"PortBindings"`
+	RestartPolicy struct {
+		Name string `json:"Name"`
+	} `json:"RestartPolicy"`
+}
+
 type apiCreateBody struct {
 	Image      string            `json:"Image"`
 	Cmd        []string          `json:"Cmd"`
@@ -34,21 +58,7 @@ type apiCreateBody struct {
 	Hostname   string            `json:"Hostname"`
 	Labels     map[string]string `json:"Labels"`
 	Tty        bool              `json:"Tty"`
-	HostConfig struct {
-		Binds         []string `json:"Binds"`
-		NetworkMode   string   `json:"NetworkMode"`
-		Privileged    bool     `json:"Privileged"`
-		Memory        int64    `json:"Memory"`
-		NanoCpus      int64    `json:"NanoCpus"`
-		Devices       []any    `json:"Devices"`
-		CgroupParent  string   `json:"CgroupParent"`
-		PidMode       string   `json:"PidMode"`
-		IpcMode       string   `json:"IpcMode"`
-		CapAdd        []string `json:"CapAdd"`
-		RestartPolicy struct {
-			Name string `json:"Name"`
-		} `json:"RestartPolicy"`
-	} `json:"HostConfig"`
+	HostConfig apiHostConfig     `json:"HostConfig"`
 }
 
 // serveCreate makes a box that is not running yet, the way docker create does.
@@ -115,6 +125,19 @@ func (s *apiServer) serveCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		mounts = append(mounts, m)
 	}
+	netMode, netN, ports := "none", "", []string(nil)
+	if apiWantsNet(body.HostConfig.NetworkMode, len(body.HostConfig.PortBindings)) {
+		netMode, netN = "boxnet", defaultNetName
+		if _, err := os.Stat(netConfigPath(netN)); err != nil {
+			apiError(w, http.StatusBadRequest, fmt.Sprintf("the network %q is not set up: run \"narwal net-init --net %s\" once as root, then create again", netN, netN))
+			return
+		}
+		ports, err = apiPortsFromBindings(body.HostConfig.PortBindings)
+		if err != nil {
+			apiError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	spec := runSpec{
 		Rootfs:   filepath.Join(imgDir, "rootfs"),
 		BoxDir:   dir,
@@ -123,7 +146,9 @@ func (s *apiServer) serveCreate(w http.ResponseWriter, r *http.Request) {
 		Cwd:      cwd,
 		Hostname: host,
 		Mounts:   mounts,
-		Net:      "none",
+		Net:      netMode,
+		NetName:  netN,
+		Ports:    ports,
 		User:     user,
 		Labels:   body.Labels,
 	}
@@ -186,16 +211,58 @@ func apiRefuseCreate(b apiCreateBody) string {
 		return fmt.Sprintf("narwal boxes always get their own ipc namespace, so IpcMode %q is refused", b.HostConfig.IpcMode)
 	case len(b.HostConfig.CapAdd) > 0:
 		return "narwal does not tune capabilities: CapAdd is refused, not half applied"
-	case b.HostConfig.NetworkMode != "" && b.HostConfig.NetworkMode != "none" && b.HostConfig.NetworkMode != "default":
+	case b.HostConfig.NetworkMode != "" && b.HostConfig.NetworkMode != "none" && b.HostConfig.NetworkMode != "default" && b.HostConfig.NetworkMode != "bridge":
 		// "default" is docker's way of saying "whatever this daemon does", and
 		// what narwal does is no network. Anything that names a network is
 		// refused, because giving a box no network while the tool believes it
 		// asked for one is the silent lie this API avoids.
-		return fmt.Sprintf("narwal api creates boxes without a network; NetworkMode %q is not built yet (docs/design/docker-api.md)", b.HostConfig.NetworkMode)
+		return fmt.Sprintf("narwal serves \"bridge\" and \"none\"; NetworkMode %q is refused rather than answered without it", b.HostConfig.NetworkMode)
+	case len(b.HostConfig.PortBindings) > 0 && b.HostConfig.NetworkMode == "none":
+		return "HostConfig.PortBindings needs a network to forward into, and NetworkMode \"none\" has none: drop the ports or leave the network mode to narwal"
 	case b.HostConfig.RestartPolicy.Name != "" && b.HostConfig.RestartPolicy.Name != "no":
 		return fmt.Sprintf("narwal restarts a box at start, not continuously, so RestartPolicy %q is refused", b.HostConfig.RestartPolicy.Name)
 	}
 	return ""
+}
+
+// apiWantsNet says whether the request asked for a network. "default" is
+// docker's "whatever this daemon does", and narwal runs boxes without one - so
+// only "bridge" names the bridge, and asking for a published port is a request
+// for a network too: the docker CLI sends NetworkMode "default" together with
+// PortBindings for a plain "docker run -p 8080:80" (measured 08.12.2026).
+func apiWantsNet(mode string, bindings int) bool {
+	return mode == "bridge" || (bindings > 0 && (mode == "" || mode == "default"))
+}
+
+// apiPortsFromBindings turns docker's PortBindings into the HOST:BOX list
+// narwal forwards. A binding without a host port would be a random port, which
+// narwal does not do, and a host IP is refused for the same reason as -p.
+func apiPortsFromBindings(pb map[string][]apiPortBinding) ([]string, error) {
+	keys := make([]string, 0, len(pb))
+	for k := range pb {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var out []string
+	for _, containerPort := range keys {
+		boxPort, proto, ok := strings.Cut(containerPort, "/")
+		if !ok {
+			proto = "tcp"
+		}
+		if proto != "tcp" {
+			return nil, fmt.Errorf("PortBindings %q: only tcp is forwarded", containerPort)
+		}
+		for _, bind := range pb[containerPort] {
+			if bind.HostPort == "" {
+				return nil, fmt.Errorf("PortBindings %q: a random host port is not built; name a HOST port", containerPort)
+			}
+			if bind.HostIP != "" && bind.HostIP != "0.0.0.0" && bind.HostIP != "::" {
+				return nil, fmt.Errorf("PortBindings %q: binding a host address (%s) is not supported, only all interfaces", containerPort, bind.HostIP)
+			}
+			out = append(out, bind.HostPort+":"+boxPort)
+		}
+	}
+	return out, nil
 }
 
 // apiArgv builds the command: an explicit entrypoint replaces the image's, an
@@ -266,6 +333,31 @@ func (s *apiServer) serveStart(w http.ResponseWriter, r *http.Request, ref strin
 	os.Remove(filepath.Join(dir, "exit"))
 	os.Remove(filepath.Join(dir, "created"))
 	spec.BoxDir = dir
+	// A bridge box needs its address before it starts: the init refuses to
+	// come up without one, so the allocation happens here, the same way
+	// "narwal run" and compose do it (reconcile first, then allocate under the
+	// network's lock).
+	if spec.Net == "boxnet" && spec.NetIP == "" {
+		if spec.NetName == "" {
+			spec.NetName = defaultNetName
+		}
+		c, err := loadNetConfig(spec.NetName)
+		if err != nil {
+			apiError(w, http.StatusInternalServerError, fmt.Sprintf("network %q: %v", spec.NetName, err))
+			return
+		}
+		if err := ensureBridge(c); err != nil {
+			apiError(w, http.StatusInternalServerError, fmt.Sprintf("network %s: %v (run \"narwal net-init\" once as root)", spec.NetName, err))
+			return
+		}
+		reconcileNet(spec.NetName)
+		ip, err := allocateOn(spec.NetName, name)
+		if err != nil {
+			apiError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		spec.NetIP = ip
+	}
 	if err := writeSpec(dir, spec); err != nil {
 		apiError(w, http.StatusInternalServerError, err.Error())
 		return

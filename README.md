@@ -83,28 +83,37 @@ not a service, so the socket exists while it runs and nothing else:
 Served: `/_ping`, `/version`, `/info`, `/images/json`, `/images/create`,
 `/images/{name}/json`, `/containers/json`, `/containers/create`,
 `/containers/{id}/json|start|wait|kill|stop|logs|attach|archive|exec`,
-`/exec/{id}/start|json`, `DELETE /containers/{id}` and `/events` - the
-handshake, the images, and a box's whole life from created to removed,
-including its exit code, the files an archive carries in and out, and commands
-run inside it. Working with the official Go SDK is
+`/exec/{id}/start|json`, `/networks` and `/networks/{id}`,
+`DELETE /containers/{id}` and `/events` - the handshake, the images, a box's
+whole life from created to removed, including its exit code, the files an
+archive carries in and out, commands run inside it, and its network. Working
+with the official Go SDK is
 measured, not assumed: `Ping`, `ServerVersion`, `ImageList`, `ImagePull`,
 `ContainerCreate`, `ContainerStart`, `ContainerWait` (exit code), `ContainerLogs`,
 `ContainerList`, `ContainerInspect`, `ContainerStop`, `ContainerRemove`,
 `ContainerExec`, `CopyToContainer`/`CopyFromContainer` and `ContainerAttach`
 all answer - and so does the docker CLI itself: `docker run`, `run -d`, `ps`,
-`logs`, `exec`, `cp`, `kill`, `wait` and `rm` were measured against
-`DOCKER_HOST=unix://...` (docs/measurements.md).
+`logs`, `exec`, `cp`, `kill`, `wait`, `rm`, `port`, `inspect`, `network ls` and
+`network inspect` were measured against `DOCKER_HOST=unix://...`
+(docs/measurements.md).
+
+A box on the bridge is a box like the CLI's `--net boxnet`: `docker run -d -p
+8080:80` puts it on the network `narwal net-init` made and forwards the port, so
+the service answers on the host - and a second box reaches it at its address.
+Ports are tcp, `HOST:BOX`, no random host port and no bind to a single host
+address, because narwal's own `-p` is that too.
 
 Everything else is refused with docker's error shape and a reason naming what
 narwal serves, never answered half-filled: no `build`, no swarm, no volumes, no
-network endpoints, and no port publishing yet (docs/design/docker-api.md). A
-create that asks for a memory limit, a TTY, a device or a privileged box is
+`network create` (a network is a bridge with a subnet and needs root, so it is
+made once with `narwal net-init`), and no port publishing by UDP.
+A create that asks for a memory limit, a TTY, a device or a privileged box is
 refused the same way, because a field narwal would ignore is a lie about the
 box.
 Three limits worth knowing: the log stream is stdout-only frames, because a box
 writes both streams into one file; a box has no stdin to attach, so `attach`
-with stdin is refused by name instead of swallowing input; and the API never
-opens a port.
+with stdin is refused by name instead of swallowing input; and `network default`
+gets a box without a network unless it names a port.
 
 Boxes carry labels, the way docker tools find and clean up what they made:
 `run -l KEY=VALUE`, `labels:` in a compose service, and `ps --filter

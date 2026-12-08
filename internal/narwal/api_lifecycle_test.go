@@ -44,26 +44,31 @@ func TestAPICreateRefusesWhatItCannotDo(t *testing.T) {
 		want string
 	}{
 		{"tty", apiCreateBody{Tty: true}, "TTY"},
-		{"privileged", apiCreateBody{HostConfig: struct {
-			Binds         []string `json:"Binds"`
-			NetworkMode   string   `json:"NetworkMode"`
-			Privileged    bool     `json:"Privileged"`
-			Memory        int64    `json:"Memory"`
-			NanoCpus      int64    `json:"NanoCpus"`
-			Devices       []any    `json:"Devices"`
-			CgroupParent  string   `json:"CgroupParent"`
-			PidMode       string   `json:"PidMode"`
-			IpcMode       string   `json:"IpcMode"`
-			CapAdd        []string `json:"CapAdd"`
-			RestartPolicy struct {
-				Name string `json:"Name"`
-			} `json:"RestartPolicy"`
-		}{Privileged: true}}, "privileged"},
+		{"privileged", apiCreateBody{HostConfig: apiHostConfig{Privileged: true}}, "privileged"},
+		{"ports on none", apiCreateBody{HostConfig: apiHostConfig{
+			NetworkMode:  "none",
+			PortBindings: map[string][]apiPortBinding{"80/tcp": {{HostPort: "8080"}}},
+		}}, "PortBindings"},
 	}
 	for _, c := range cases {
 		if msg := apiRefuseCreate(c.body); !strings.Contains(msg, c.want) {
 			t.Errorf("%s: refusal %q does not name %q", c.name, msg, c.want)
 		}
+	}
+
+	// The ports themselves are translated, and what cannot be forwarded is
+	// named there: a random host port and anything but tcp.
+	if _, err := apiPortsFromBindings(map[string][]apiPortBinding{"80/tcp": {{HostPort: ""}}}); err == nil ||
+		!strings.Contains(err.Error(), "host port") {
+		t.Errorf("random port: %v", err)
+	}
+	if _, err := apiPortsFromBindings(map[string][]apiPortBinding{"53/udp": {{HostPort: "5353"}}}); err == nil ||
+		!strings.Contains(err.Error(), "tcp") {
+		t.Errorf("udp port: %v", err)
+	}
+	if _, err := apiPortsFromBindings(map[string][]apiPortBinding{"80/tcp": {{HostIP: "127.0.0.1", HostPort: "8080"}}}); err == nil ||
+		!strings.Contains(err.Error(), "host address") {
+		t.Errorf("host address: %v", err)
 	}
 
 	var withMemory apiCreateBody
@@ -72,9 +77,19 @@ func TestAPICreateRefusesWhatItCannotDo(t *testing.T) {
 		t.Errorf("memory: %q", msg)
 	}
 	var withNet apiCreateBody
-	withNet.HostConfig.NetworkMode = "bridge"
+	withNet.HostConfig.NetworkMode = "host"
 	if msg := apiRefuseCreate(withNet); !strings.Contains(msg, "NetworkMode") {
 		t.Errorf("network: %q", msg)
+	}
+	var onBridge apiCreateBody
+	onBridge.HostConfig.NetworkMode = "bridge"
+	onBridge.HostConfig.PortBindings = map[string][]apiPortBinding{"80/tcp": {{HostPort: "8080"}}}
+	if msg := apiRefuseCreate(onBridge); msg != "" {
+		t.Errorf("bridge with a port was refused: %q", msg)
+	}
+	ports, err := apiPortsFromBindings(onBridge.HostConfig.PortBindings)
+	if err != nil || len(ports) != 1 || ports[0] != "8080:80" {
+		t.Errorf("PortBindings -> %v (%v), want [8080:80]", ports, err)
 	}
 	var withRestart apiCreateBody
 	withRestart.HostConfig.RestartPolicy.Name = "always"

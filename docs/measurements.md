@@ -1366,3 +1366,34 @@ Drei Fehler, die erst der echte Client zeigte:
 Nicht gebaut (eigener Ticket-Vorschlag): Netz und Ports über die API
 (`NetworkMode: bridge`, `PortBindings`), weil eine Box dafür eine Adresse,
 einen veth und veröffentlichte Ports braucht.
+
+## narwal api: Netz und Ports (08.12.2026)
+
+Root, eigener Store /tmp/nb3 (der alte Store /tmp/nb2 gehoert uid 1000; als root
+scheitert dort `mkdir mnt/dev/pts` mit "permission denied", weil ein Image, das
+ein anderer Nutzer gepullt hat, im Userns nur 65534 ist - kein API-Fehler,
+sondern ein Store mit gemischten Eigentuemern).
+
+- `narwal net-init --net narwal0 --egress` -> `network narwal0 ready: bridge
+  nwnarwal0, gateway 10.44.0.1`.
+- `docker run -d --name web -p 8080:80 alpine sh -c 'while true; do printf
+  "HTTP/1.0 200 OK\r\n\r\nhallo-vom-netz\n" | nc -l -p 80; done'`
+  -> `curl -s http://127.0.0.1:8080/` gibt `hallo-vom-netz`.
+- `docker port web` -> `80/tcp -> 0.0.0.0:8080`.
+- `docker inspect -f '{{.HostConfig.NetworkMode}} ip={{.NetworkSettings.IPAddress}}' web`
+  -> `bridge ip=10.44.0.2`.
+- `docker ps --format '{{.Names}}|{{.Status}}|{{.Ports}}'` -> `web|Up 2s|80/tcp`.
+- `docker run --rm --network bridge alpine sh -c 'printf "GET / HTTP/1.0\r\n\r\n" | nc -w 3 10.44.0.2 80'`
+  -> `HTTP/1.0 200 OK` und `hallo-vom-netz` (Box zu Box ueber die Bridge).
+- `docker network ls` -> `eb1fa6d77c9e bridge bridge local`;
+  `docker network inspect bridge -f '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} gw {{.Gateway}}{{end}}'`
+  -> `bridge 10.44.0.0/16 gw 10.44.0.1`.
+- `docker network create foo` -> abgelehnt: "narwal does not create networks
+  through the API: ... made once with \"narwal net-init --net NAME\"".
+- Nach `docker rm -f web` steht `"boxes": {}` im Netz-JSON: die Adresse ist
+  zurueck.
+
+Ohne Port bleibt `NetworkMode: "default"` ein Leben ohne Netz (gemessen: eine
+Box ohne `-p` und ohne `--network` erreicht 10.44.0.2 nicht); mit `-p` schickt
+die CLI "default" plus PortBindings, und genau dann landet die Box auf der
+Bridge.

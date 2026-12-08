@@ -151,6 +151,8 @@ func (s *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveCreate(w, r)
 	case path == "/events":
 		s.serveEvents(w, r)
+	case path == "/networks" || strings.HasPrefix(path, "/networks/"):
+		s.serveNetworks(w, r, strings.TrimPrefix(strings.TrimPrefix(path, "/networks"), "/"))
 	case strings.HasPrefix(path, "/exec/"):
 		rest := strings.TrimPrefix(path, "/exec/")
 		switch {
@@ -197,8 +199,9 @@ func apiNotServed(w http.ResponseWriter, path string) {
 	apiError(w, http.StatusNotFound, fmt.Sprintf(
 		"narwal does not serve %s. It serves: /_ping, /version, /info, /images/json, "+
 			"/images/create, /images/{name}/json, /containers/json, /containers/{id}/json, "+
-			"/containers/create, /containers/{id}/start|wait|kill|stop|json|logs, "+
-			"DELETE /containers/{id} and /events (docs/design/docker-api.md)", path))
+			"/containers/create, /containers/{id}/start|wait|kill|stop|logs|attach|archive|exec, "+
+			"/exec/{id}/start|json, /networks, DELETE /containers/{id} and /events "+
+			"(docs/design/docker-api.md)", path))
 }
 
 // apiStripVersion drops the "/v1.43" every SDK puts in front of the path.
@@ -626,15 +629,74 @@ func (s *apiServer) serveInspect(w http.ResponseWriter, ref string) {
 		binds = append(binds, mt.Src+":"+mt.Dst)
 	}
 	m["HostConfig"] = map[string]any{
-		"Binds":       binds,
-		"NetworkMode": netName(spec.Net),
-		"AutoRemove":  false,
-		"Privileged":  false,
+		"Binds":        binds,
+		"NetworkMode":  apiNetworkMode(spec.Net),
+		"PortBindings": apiPortBindings(spec.Ports),
+		"AutoRemove":   false,
+		"Privileged":   false,
 	}
-	m["NetworkSettings"] = map[string]any{
-		"Networks": map[string]any{},
+	networks := map[string]any{}
+	settings := map[string]any{"Networks": networks}
+	if spec.Net == "boxnet" && spec.NetIP != "" {
+		name := spec.NetName
+		if name == "" {
+			name = defaultNetName
+		}
+		networks[name] = map[string]any{
+			"NetworkID":   name,
+			"IPAddress":   spec.NetIP,
+			"IPPrefixLen": 16,
+			"Gateway":     "",
+		}
+		settings["IPAddress"] = spec.NetIP
 	}
+	ports := map[string]any{}
+	for _, p := range spec.Ports {
+		_, hostPort, boxPort, proto, err := splitPort(p)
+		if err != nil {
+			continue
+		}
+		key := boxPort + "/" + proto
+		ports[key] = append(apiAnyList(ports[key]), map[string]string{"HostIp": "0.0.0.0", "HostPort": hostPort})
+	}
+	settings["Ports"] = ports
+	m["NetworkSettings"] = settings
 	apiJSON(w, m)
+}
+
+// apiNetworkMode is what a docker tool expects to read: narwal's own boxnet is
+// the bridge, and "none" is "none".
+func apiNetworkMode(net string) string {
+	if net == "boxnet" {
+		return "bridge"
+	}
+	if net == "" {
+		return "none"
+	}
+	return net
+}
+
+// apiPortBindings is HostConfig.PortBindings as docker writes it, so a tool can
+// read back what it asked for.
+func apiPortBindings(ports []string) map[string]any {
+	out := map[string]any{}
+	for _, p := range ports {
+		_, hostPort, boxPort, proto, err := splitPort(p)
+		if err != nil {
+			continue
+		}
+		key := boxPort + "/" + proto
+		out[key] = append(apiAnyList(out[key]), map[string]string{"HostIp": "0.0.0.0", "HostPort": hostPort})
+	}
+	return out
+}
+
+// apiAnyList narrows the any a JSON map gives back to a list.
+func apiAnyList(v any) []map[string]string {
+	if l, ok := v.([]map[string]string); ok {
+		return l
+	}
+	return nil
 }
 
 // serveLogs streams the box's log in docker's frame format: 8 bytes of header
