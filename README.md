@@ -117,6 +117,11 @@ What it does not give you:
   cannot run this way - use the unprivileged variant (nginx-unprivileged, 8080)
 - no root inside the program's namespace, so it cannot mount, bind low ports or
   chown files to another id
+- it is not a drop of privilege inside the box: the box's root and the program
+  are the same host id, so everything the image owns as root appears as the
+  program's own and stays writable (measured: with `-u 101`, /etc/passwd shows
+  as 101:101 and /etc is writable). What keep-id changes is the id `id` prints
+  and whom the files belong to, not how much the box itself may do.
 - `narwal exec` enters the box one level higher: it runs as the box's root
   (id 0), not as the id the program runs with, and says so
 
