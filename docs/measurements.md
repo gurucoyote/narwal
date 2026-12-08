@@ -1170,4 +1170,4 @@ Umgebung: WSL2 Alpine, Kernel 6.18.58.1, Aufrufer uid 1000.
 - Fallstrick: dieselbe Datei unter dem Namen `narwal-014` gestartet ->
   `narwal: unknown command "narwal"`, Exit 2. `exec.go:153` und
   `forward.go:142` erkennen am Basisnamen `narwal`, ob narwal eingebettet
-  laeuft; jede Umbenennung kippt das (Ticket narwal-c6c).
+  laeuft; jede Umbenennung kippt das (Ticket narwal-l90).
