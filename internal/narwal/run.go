@@ -178,9 +178,11 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		return 1
 	}
 	// Only keep-id is a namespace mode narwal has: it decides which id the box
-	// runs as, and anything else would only rename the default one.
-	if userns != "" && userns != "keep-id" {
-		fmt.Fprintf(stderr, "narwal run: --userns %q is not supported (keep-id)\n", userns)
+	// runs as, and anything else would only rename the default one. "fail" is
+	// the strict reading: refuse a box whose id cannot be mapped instead of
+	// switching to keep-id.
+	if userns != "" && userns != "keep-id" && userns != "fail" {
+		fmt.Fprintf(stderr, "narwal run: --userns %q is not supported (keep-id, fail)\n", userns)
 		return 2
 	}
 	if userns == "keep-id" && os.Geteuid() == 0 {
@@ -317,6 +319,18 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		user = userFlag
 	}
 
+	// An unprivileged caller has exactly one id in its namespace. Naming another
+	// one - by flag or by the image's USER - used to end in a refusal; keep-id is
+	// what makes such a box run at all, so it becomes the default. --userns=fail
+	// keeps the old strictness for whoever would rather stop than guess.
+	ids, err := resolveUser(abs, user)
+	if mode, auto := usernsFor(userns, ids, os.Geteuid(), err); mode != userns {
+		userns = mode
+		if auto {
+			fmt.Fprintf(stderr, "narwal run: keep-id: the box runs as uid %d, the one id this host maps\n", ids.UID)
+		}
+	}
+
 	env := imageEnv(cfg.Config.Env, envs)
 	spec := runSpec{
 		Rootfs:   abs,
@@ -339,6 +353,17 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 	}
 
 	return launchBox(dir, name, image, spec.Net, argv, detach, autoRM, "", stdin, stdout, stderr)
+}
+
+// usernsFor decides the namespace mode for a box: keep-id when an unprivileged
+// caller names an id its namespace cannot hold, whatever the caller asked for
+// otherwise, and nothing at all by default. The bool says the mode is a decision
+// rather than the caller's word - only such a decision gets a message.
+func usernsFor(requested string, ids userIDs, euid int, resolveErr error) (string, bool) {
+	if requested != "" || resolveErr != nil || euid == 0 || ids.isRoot() {
+		return requested, false
+	}
+	return "keep-id", true
 }
 
 // writeSpec puts the box's start parameters on disk before the process starts,

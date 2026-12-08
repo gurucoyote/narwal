@@ -110,6 +110,9 @@ user you name (`-u 1212`, or the image's `USER`), and that id is mapped onto the
 caller. The box around it keeps id 0 and the capabilities the mounts need, the
 program gets its own namespace one level deeper. Inside, `id` says 1212 and the
 files it writes in a bind mount belong to you; outside, nobody sees a 1212.
+Without root, narwal takes keep-id by itself as soon as the image's `USER` or
+`-u` names an id other than 0, and says so on stderr; `--userns=fail` keeps the
+old refusal for scripts that would rather stop than guess.
 What it does not give you:
 
 - no second id: supplementary groups of the account are dropped, and an image

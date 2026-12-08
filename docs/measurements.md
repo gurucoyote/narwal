@@ -1132,3 +1132,24 @@ Umgebung: WSL2 Alpine, Kernel 6.18.58.1, Box von uid 1000 gestartet.
   fuehrt `v0.1.3` bei Client und Server.
 - Das Tag v0.1.2 bleibt auf GitHub auf ea668b6 stehen (Release rot, nichts
   paketiert); veroeffentlicht ist v0.1.3.
+
+## narwal: keep-id von selbst, und --userns=fail (08.12.2026)
+
+Umgebung: WSL2 Alpine, Kernel 6.18.58.1, Aufrufer uid 1000.
+
+- `narwal run --rm uapp` (Image mit `USER app`, uid 1000) ohne Flag:
+  `narwal run: keep-id: the box runs as uid 1000, the one id this host maps`,
+  dann `uid=1000(app) gid=2000 groups=2000`, Exit 0. Bis v0.1.3 war das Exit 125.
+- `narwal run --rm -u 1212 alpine sh -c id`: dieselbe Zeile mit 1212,
+  `uid=1212 gid=1212 groups=1212`, Exit 0.
+- `narwal run --rm --userns=fail uapp id`: `narwal: user "app" needs root on the
+  host: an unprivileged user namespace can map one id, not 0 and 1000`, Exit 125
+  - die alte Strenge bleibt auf Wunsch.
+- `narwal run --rm alpine id`: `uid=0(root)`, keine keep-id-Zeile, Exit 0.
+- Als root: `narwal run --rm -u 1212 alpine id` -> `uid=1212 gid=1212`, keine
+  Automatik (dort ist die 1:1-Map schon da).
+- `narwal exec` in eine automatische keep-id-Box: die keep-id-Zeile beim Start,
+  dann `keep-id box: the command runs as the box's root, not as uid 1212`,
+  `uid=0(root)`, Exit 0.
+- Entscheidung durch `usernsFor` (run.go), Tests in run_test.go (5 Faelle:
+  fremde id, Wort des Aufrufers, root, uid 0, Aufloese-Fehler).

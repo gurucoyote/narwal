@@ -102,10 +102,13 @@ Flags of run:
   --hostname NAME      host name inside the box
   -u, --user USER      run as this user: "1000", "1000:1000" or a name from the
                        image's /etc/passwd (default: the image's USER)
-  --userns keep-id     without root: run the program as the user above although
-                       the host user can map only one id; the id lands on you,
-                       so the box needs no root inside (supplementary groups and
-                       ids other than that one are not available)
+  --userns keep-id|fail
+                       keep-id: without root, run the program as the user above
+                       although the host user can map only one id; the id lands
+                       on you, so the box needs no root inside (supplementary
+                       groups and ids other than that one are not available).
+                       keep-id is the default when the image's USER or -u names
+                       an id other than 0; fail refuses such a box instead.
   --rootfs DIR         run DIR as the root filesystem instead of an image
   --shell              start /bin/sh instead of the image's command
 
