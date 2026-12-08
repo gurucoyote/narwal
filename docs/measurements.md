@@ -1107,3 +1107,28 @@ Umgebung: WSL2 Alpine, Kernel 6.18.58.1, Box von uid 1000 gestartet.
 - keep-id-Box: exec landet eine Ebene hoeher, also als Box-Root, und sagt es auf
   stderr (`keep-id box: the command runs as the box's root, not as uid 1212`);
   das Programm im inneren Namespace bleibt 1212.
+
+## narwal: v0.1.3, der Tag v0.1.2 fiel dem Windows-Build zum Opfer (08.12.2026)
+
+- `git push` von main und Tag v0.1.2 -> Release-Lauf 47935568451 nach 19 s rot:
+  `internal/narwal/user.go:205:3: unknown field Cloneflags in struct literal of
+  type syscall.SysProcAttr`, dazu `undefined: syscall.CLONE_NEWUSER`. Der
+  Cross-Build `GOOS=windows GOARCH=amd64 go build ./...` im check-Job hat
+  `keepIDAttr` in einer Datei ohne Build-Tag gefunden. `go vet ./...` und
+  `go test ./...` auf Linux waren gruen - der Fehler war nur auf dem anderen
+  Ziel sichtbar. Der Test-Workflow auf main war fuer ea668b6 aus demselben
+  Grund rot (15 min 2 s bis zum Abbruch).
+- Fix 5c398ea: `keepIDAttr` nach `internal/narwal/user_exec_linux.go`
+  (`//go:build linux`), `syscall` aus user.go entfernt. Danach
+  `GOOS=windows GOARCH=amd64 go build ./...` und `GOOS=linux GOARCH=arm64 go
+  build ./...` gruen, sechs Pakete Tests gruen.
+- Neu getaggt als v0.1.3 auf 5c398ea; Release-Lauf 48023322128 gruen, der
+  Test-Workflow auf main ebenso (22 s).
+- `gh release view v0.1.3 --json assets`: `narwal-v0.1.3-linux-amd64.tar.gz`
+  3,55 MB, `narwal-v0.1.3-linux-arm64.tar.gz` 3,18 MB,
+  `narwal-v0.1.3-windows-amd64.zip` 5,60 MB, `SHA256SUMS` 302 Bytes.
+- `gh release download v0.1.3`, dann `sha256sum -c SHA256SUMS`: drei mal `OK`;
+  aus dem Tar entpackt meldet `narwal version` `narwal v0.1.3`, `--format json`
+  fuehrt `v0.1.3` bei Client und Server.
+- Das Tag v0.1.2 bleibt auf GitHub auf ea668b6 stehen (Release rot, nichts
+  paketiert); veroeffentlicht ist v0.1.3.
