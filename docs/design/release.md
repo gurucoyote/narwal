@@ -57,6 +57,21 @@ die von akmesh, und sie kommt ueber dasselbe Flag:
 Ohne das Flag meldet `akmesh narwal version` den Arbeitsstand (`dev`) - ehrlich,
 aber nicht das, was ein Release-Binary sagen soll.
 
+## Read before upgrading
+
+Wenn ein Release etwas anders macht als das davor, beginnt die Tag-Nachricht mit
+diesem Abschnitt, eine Zeile je Änderung:
+
+    Read before upgrading - one default changes:
+    - `narwal run` nimmt keep-id von selbst, sobald Image-USER oder -u eine id
+      ungleich 0 nennt. Skripte, die den alten Exit 125 erwarten, nehmen
+      `--userns=fail`. (v0.1.4)
+
+Jede Zeile nennt den neuen Wert, was er für Skripte bedeutet und den Weg zurück.
+Ein Muster dafür liefert kern, das seine Änderungen seit 0.56 genau so
+ankündigt (siehe docs/kern-rueckschluss.md). Ein Patch-Release, das nur Fehler
+behebt, braucht den Abschnitt nicht.
+
 ## Was ein Release ist
 
 Ein Tag, kein Branch: `git tag -a vX.Y.Z -m "..."` auf einem sauberen Baum,

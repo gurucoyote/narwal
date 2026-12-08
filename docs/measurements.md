@@ -1205,3 +1205,19 @@ Umgebung: WSL2 Alpine, Kernel 6.18.58.1, Aufrufer uid 1000.
   `exec` in eine laufende Box -> `uid=0(root)`, Exit 0.
 - Damit ist der Fix nicht nur im Quellbaum, sondern im veroeffentlichten Binary
   geprueft.
+
+## narwal: die Umgebung des Aufrufers war aus der Box lesbar (08.12.2026)
+
+Gefunden über die Upgrade-Zeile von kern 0.62.0, dann bei narwal gemessen.
+
+- Vorher, als uid 1000 mit `GEHEIM=topsecret` in der Umgebung:
+  `narwal run --rm alpine sh -c 'tr "\0" "\n" < /proc/1/environ'` gab die
+  komplette Umgebung des Aufrufers aus, darunter `CALDAV_PASSWORD` im Klartext.
+  Die Umgebung des Programms selbst war sauber (`PATH`, `PWD`, `SHLVL`).
+  Leck war PID 1, also narwals eigener Init.
+- Nach `initEnv()` (nur `PATH`, `HOME`, `NARWAL_ROOT`, `XDG_CACHE_HOME`,
+  `AKMESH_PASTA_DEBUG`): dieselbe Probe zeigt nur `HOME`, `NARWAL_ROOT`, `PATH`.
+- `narwal exec` in eine laufende Box: `/proc/1/environ` ebenso nur diese Namen.
+- keep-id unverändert (`uid=1212`), sechs Pakete Tests grün,
+  `GOOS=windows GOARCH=amd64 go build ./...` grün.
+- Zwei Tests in `env_test.go` halten fest, dass kein anderer Name durchkommt.

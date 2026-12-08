@@ -140,6 +140,7 @@ func publishPorts(dir, boxIP string, ports []string, pid int, stderr *os.File) e
 		argv := selfArgs("__forward", "--listen", listen,
 			"--target", net.JoinHostPort(boxIP, boxPort), "--pid", strconv.Itoa(pid))
 		c := exec.Command("/proc/self/exe", argv...)
+		c.Env = initEnv()
 		// The forwarder outlives this call in detach mode. Handing it our own
 		// stderr would keep the caller's pipe open and make "narwal run -d | ..."
 		// hang until the box ends (measured 04.12.2026), so it writes its own log.

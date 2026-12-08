@@ -151,6 +151,7 @@ rest:
 	exe := "/proc/self/exe"
 	childArgs := selfArgs("__exec", f.Name())
 	cmd := exec.Command(exe, childArgs...)
+	cmd.Env = initEnv()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	if err := cmd.Run(); err != nil {
 		return exitCode(err)

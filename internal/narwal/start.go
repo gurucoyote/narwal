@@ -14,6 +14,24 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// initEnv is the environment the internal helpers (__init, __exec, __forward)
+// start with. The caller's environment stays outside: /proc/<pid>/environ of
+// the helper is readable from inside the box, and a shell history is not the
+// only thing living there (measured 08.12.2026: a fresh box could read
+// CALDAV_PASSWORD from /proc/1/environ; kern closed the same leak in 0.62.0 by
+// starting its PID 1 without the caller's environment). What a helper needs is
+// where the store lives - NARWAL_ROOT, XDG_CACHE_HOME or HOME - and PATH to
+// resolve the program's name the way the caller would.
+func initEnv() []string {
+	env := make([]string, 0, 4)
+	for _, k := range []string{"PATH", "NARWAL_ROOT", "XDG_CACHE_HOME", "HOME", "AKMESH_PASTA_DEBUG"} {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
+
 // launchBox is the one place that starts a box's process and keeps its
 // bookkeeping: run, start and restart all end here, so a restarted box cannot
 // drift away from a freshly run one.
@@ -65,6 +83,12 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 	// dispatcher refused as an unknown command. /proc/self/exe is the file.
 	exe := "/proc/self/exe"
 	childArgs := selfArgs("__init", dir)
+	// The helpers start with a scrubbed environment: /proc/1/environ is
+	// readable from inside the box, and the caller's environment is where the
+	// tokens and passwords live (measured 08.12.2026: CALDAV_PASSWORD sat in
+	// clear text in /proc/1/environ of a fresh box; kern fixed the same leak in
+	// its 0.62.0). The init needs the store location and a PATH to resolve the
+	// program's name; nothing else of the caller's belongs here.
 	// A box that runs in the foreground writes where the caller looks, and into
 	// its log as well: "narwal logs NAME" works for a detached box and for one
 	// that just ended, and a foreground run must not swallow the program's
@@ -75,6 +99,7 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 		errOut = io.MultiWriter(stderr, logFile)
 	}
 	child := exec.Command(exe, childArgs...)
+	child.Env = initEnv()
 	// A detached box must not hold the caller's stdin: a harness that pipes its
 	// own output would otherwise wait for the box to end (acmesh-vapx).
 	if detach {
