@@ -23,6 +23,19 @@ with the WSL rootfs inside - plus SHA256SUMS. macOS is not published; nothing
 here has ever started a box on it. What each archive holds and what the CI
 checks before it publishes is in docs/design/release.md.
 
+## Where the idea comes from
+
+Two projects showed that this shape is worth having: [kiri](https://github.com/libracoder/kiri)
+and [kern](https://github.com/getkern/kern). Both are Rust, both have no daemon,
+both speak Docker's formats, and both are far ahead of narwal in what they can
+do. narwal takes the idea, not the code - no line is shared, and NOTICE lists
+everything that is linked.
+
+What differs, and stays different: Go instead of Rust, no macOS build, no signed
+releases, no seccomp profile, and one id per box instead of subuids. What both
+have solved and narwal still has open is written down, with dates and versions,
+in docs/inspirationen.md.
+
 ## What the command does
 
 - images and the store: `pull`, `images`, `save`, `load`, `tag`, `rmi`; a tag is
