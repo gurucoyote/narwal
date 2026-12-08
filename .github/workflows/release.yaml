@@ -138,6 +138,15 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - name: the public key
+        # The signature is verified against the key next to the sources, so the
+        # job needs the tree - it does not build anything.
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.version || github.ref }}
+          sparse-checkout: docs
+          sparse-checkout-cone-mode: false
+
       - name: collect the packages
         uses: actions/download-artifact@v4
         with:
