@@ -124,8 +124,27 @@ Verhaltensänderung "Read before upgrading" mit neuem Wert, Folge und Rückweg.
 - Eigene Sandbox-API und MCP-Server: kern positioniert sich als Sandbox für
   Agenten. Für uns ist der Agent akmesh; die Boxen sind die Bausteine, nicht das
   Produkt.
-- Docker-API-Kompatibilität: kern dient dem docker-CLI. narwal hat eigene
-  Befehle, und der Vertrag mit den Nutzern ist narwals Liste, nicht dockers
-  Endpunkte.
 - Eine macOS-VM: ohne VM gibt es kein macOS, und ohne eigenen Kernel-Test wird
   daraus ein Versprechen ohne Deckung.
+
+## 8. Die Docker-API ist kein Nein, sondern ein Noch-nicht
+
+Meine erste Fassung dieses Dokuments hat kerns Docker-API-Kompatibilität
+abgelehnt. Das war falsch, und Martin hat widersprochen: die Philosophie von
+akmesh und damit von narwal ist, dem Agenten zu geben, was er erwartet - und
+was er erwartet, ist docker. Unsere Befehle folgen schon dockers Schreibweise
+(AGENTS.md, "Follow the tool the agent already knows"); die API ist dieselbe
+Regel auf der anderen Seite der Naht.
+
+Was die Engine-API ist: nicht unser CLI, sondern HTTP auf einem Socket,
+`/_ping`, `POST /containers/create`, `/start`, `/exec`, `/logs`, `/images/json`.
+Wer sie anbietet, lässt das docker-CLI, docker compose, Testcontainers und
+VS Code unverändert ihre Boxen hier laufen lassen.
+
+Der Preis ist nicht klein: kerns Kompatibilitätsschicht sind rund 22.700 Zeilen
+Rust (`crates/kern-compat`, davon `api.rs` die Masse). Ein Teil davon ist
+Buchhaltung, die wir schon haben (Boxen, Specs, Logs); neu sind der HTTP-Teil,
+die Ereignisse und die Attrappen, an denen Klienten ihre Annahmen prüfen.
+
+Ticket narwal-azi, mit der Frage nach dem Umfang zuerst - wer soll sich verbinden
+dürfen (docker-CLI allein, compose, Testcontainers)?
