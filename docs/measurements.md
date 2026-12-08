@@ -1440,3 +1440,37 @@ unix:///var/run/docker.sock"), auch wenn der Socket dort sichtbar ist
 (`srw------- root root`) und der Server laeuft. Mit
 `TESTCONTAINERS_RYUK_DISABLED=true` laeuft der ganze Ablauf; Ryuk ist ein
 eigenes Ticket.
+
+## Der Reaper laeuft: drei Fehler, die testcontainers aufgedeckt hat (08.12.2026)
+
+Gemessen mit `/tmp/nb3/tcdemo` (testcontainers-go v0.34.0) ueber
+`narwal api --listen unix:///tmp/nb3/docker.sock`, **ohne**
+`TESTCONTAINERS_RYUK_DISABLED`: alle acht Schritte gruen, der Reaper-Container
+`testcontainers/ryuk:0.10.2` startet, lauscht auf `:8080` und raeumt am Ende auf.
+Vorher brach der Lauf an drei Stellen ab, und keine davon war Ryuks Schuld:
+
+1. **Das Mount-Ziel folgte dem Host.** Das Ryuk-Image traegt `/var/run` als
+   absoluten Symlink auf `/run`. narwal setzte den Bind als Text an den
+   Box-Baum und loeste dabei auf dem Host auf: es legte `/run/docker.sock` auf
+   dem Host an (nachgemessen, die Datei lag dort als root) und band dorthin.
+   In der Box war der Socket dann nicht vorhanden. Jetzt wird das Ziel so
+   aufgeloest, wie die Box es sieht - absolute Symlinks im Box-Baum verwurzelt,
+   wie mobys `FollowSymlinkInScope` ("/foo/bar -> /outside" wird zu
+   "/foo/outside"), Klettern ueber die Wurzel und Schleifen sind Fehler. Bauen
+   und Kopieren behalten ihre strenge Regel; nur das Mount-Ziel folgt.
+2. **Der Hostname war zu lang.** testcontainers nennt seinen Reaper
+   `reaper_<64 Hexzeichen>`; narwal setzte den Box-Namen als Hostname, der Kern
+   nimmt 63 Bytes, `sethostname` scheiterte mit EINVAL und die Box starb im Init
+   mit Exit 125 ("set hostname: invalid argument"). Jetzt wird der Name
+   passend gemacht (Zeichen erlaubt, auf 63 gekuerzt).
+3. **"Started" hiess noch nicht "der Port antwortet".** Der Forwarder wird als
+   Kind gestartet und braucht einen Moment bis `listen`. testcontainers prueft
+   den veroeffentlichten Port sofort, mit einer Wiederholung; es sah einen
+   abgelehnten Port und erklaerte die Box fuer kaputt. Jetzt wartet `narwal run
+   -p` nach dem Start des Forwarders, bis der Port eine Verbindung annimmt
+   (hoechstens 3 s, danach ein Fehler mit Grund).
+
+Offen und nur notiert: mit laufendem Reaper kam `docker logs` im Schritt 7 leer
+zurueck, mit `TESTCONTAINERS_RYUK_DISABLED` stand dort `GET / HTTP/1.1`. Der
+Port antwortete in beiden Faellen; ob das Log zu frueh gelesen wird, ist nicht
+geklaert.
