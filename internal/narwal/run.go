@@ -55,6 +55,9 @@ type runSpec struct {
 	// Seccomp is "" for the deny list narwal installs (deniedSyscalls), "off" to
 	// leave the box with the kernel's own rules only.
 	Seccomp string `json:"seccomp,omitempty"`
+	// Labels are the box's own; the API filters on them and a tool finds its
+	// boxes again by them, the way docker's label filter works.
+	Labels map[string]string `json:"labels,omitempty"`
 }
 
 // runRun parses "narwal run" and starts the box.
@@ -75,6 +78,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		userFlag string
 		userns   string
 		seccomp  string
+		labels   map[string]string
 		image    string
 		cmdArgs  []string
 	)
@@ -98,6 +102,18 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		}
 		if v, ok := flagValue(args, &i, "--seccomp", ""); ok {
 			seccomp = v
+			continue
+		}
+		if v, ok := flagValue(args, &i, "--label", "-l"); ok {
+			k, val, ok2 := strings.Cut(v, "=")
+			if !ok2 || k == "" {
+				fmt.Fprintf(stderr, "narwal run: --label %q is not key=value\n", v)
+				return 2
+			}
+			if labels == nil {
+				labels = map[string]string{}
+			}
+			labels[k] = val
 			continue
 		}
 		if v, ok := flagValue(args, &i, "--hostname", ""); ok {
@@ -362,6 +378,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		User:     user,
 		Userns:   userns,
 		Seccomp:  seccomp,
+		Labels:   labels,
 	}
 	if err := writeSpec(dir, spec); err != nil {
 		fmt.Fprintf(stderr, "narwal run: %v\n", err)

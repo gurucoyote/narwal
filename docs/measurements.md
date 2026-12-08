@@ -1273,3 +1273,30 @@ Alle Proben als uid 1000, WSL2 Alpine, Kernel 6.18.
 - Das heruntergeladene Binary meldet `narwal v0.2.0`; als uid 1000 läuft eine
   Box (seccomp: `mount: permission denied`, `unshare: Operation not
   permitted`), eine keep-id-Box gibt per `exec` `uid=1212`, mit `-u root` 0.
+
+## narwal api: die Docker-SDK spricht mit narwal (08.12.2026)
+
+Aufbau: `narwal api --listen unix:///tmp/nb2/docker.sock` als uid 1000, eine Box
+per CLI gestartet (`run -d --name apibox -l owner=demo -l
+com.docker.compose.service=web alpine sh -c "echo from-the-box; sleep 4"`),
+dann ein Programm mit `github.com/docker/docker` v26.1.4+incompatible und
+`client.FromEnv` plus Versionsaushandlung.
+
+Gemessen:
+
+- `Ping` -> API 1.43, OS linux (der SDK liest den OSType-Kopf von `/_ping`, nicht
+  `/version`; der Kopf fehlte zuerst und wurde ergänzt).
+- `ServerVersion` -> API 1.43.
+- `ImageList` -> 5 Bilder aus dem Store, mit Tags und Größe in MiB.
+- `ImagePull("alpine:3.20")` -> `{"status":"pulling ..."}`, dann
+  `{"status":"Image is up to date for alpine:3.20"}`; 239 Bytes Strom.
+- `ContainerList(All: true)` -> 4 Boxen, apibox mit
+  `labels=map[com.docker.compose.service:web owner:demo]`.
+- `ContainerLogs` -> `"from-the-box\n"`, also der Rahmen (8 Byte Kopf) korrekt.
+- `ContainerInspect` -> name=/apibox status=exited image=alpine mit denselben
+  Labels.
+- `curl --unix-socket ... /_ping` -> `OK`; der Socket liegt mit `srw-------`.
+- `POST /build` -> 404 mit der Liste der angebotenen Pfade.
+
+Nicht gemessen: create/start/wait/kill/stop/rm, events, exec, archive, attach -
+das sind die Schritte 2 und 3.

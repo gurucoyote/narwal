@@ -360,7 +360,7 @@ func (ctx *composeRun) startService(name string, force, noBuild bool, stdout, st
 	spec := runSpec{
 		Rootfs: filepath.Join(imgDir, "rootfs"), BoxDir: dir, Argv: argv, Env: env, Cwd: cwd,
 		Hostname: host, Mounts: mounts, Net: "boxnet", NetName: netName, NetIP: netIP, Ports: ports,
-		User: svc.User,
+		User: svc.User, Labels: composeLabels(ctx.project, name, svc),
 	}
 	b, err := json.Marshal(spec)
 	if err != nil {
@@ -388,6 +388,23 @@ func (ctx *composeRun) startService(name string, force, noBuild bool, stdout, st
 		writeHosts(&c, boxesDir())
 	}
 	return boxName, nil
+}
+
+// composeLabels are the labels docker compose puts on its containers. A tool
+// finds a project's boxes by them and nothing else, so a compose box that lacks
+// them is invisible to every cleanup script that expects docker.
+func composeLabels(p *composeProject, service string, svc composeService) map[string]string {
+	labels := map[string]string{"com.docker.compose.service": service}
+	if p.Name != "" {
+		labels["com.docker.compose.project"] = p.Name
+	}
+	for _, kv := range svc.Labels {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && k != "" {
+			labels[k] = v
+		}
+	}
+	return labels
 }
 
 func (ctx *composeRun) buildService(name string, build *composeBuild, stderr, stdout *os.File) error {

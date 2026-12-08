@@ -40,10 +40,11 @@ type inspectState struct {
 }
 
 type inspectBoxCfg struct {
-	Hostname   string   `json:"Hostname"`
-	Env        []string `json:"Env"`
-	Cmd        []string `json:"Cmd"`
-	WorkingDir string   `json:"WorkingDir"`
+	Hostname   string            `json:"Hostname"`
+	Env        []string          `json:"Env"`
+	Cmd        []string          `json:"Cmd"`
+	WorkingDir string            `json:"WorkingDir"`
+	Labels     map[string]string `json:"Labels,omitempty"`
 }
 
 type inspectMount struct {
@@ -163,6 +164,7 @@ func inspectOneBox(dir, name string) (inspectBox, bool) {
 		},
 		Config: inspectBoxCfg{
 			Hostname: spec.Hostname, Env: spec.Env, Cmd: argv, WorkingDir: spec.Cwd,
+			Labels: spec.Labels,
 		},
 		Mounts:  mounts,
 		Network: inspectNetwork{NetworkMode: netName(spec.Net)},

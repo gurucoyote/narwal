@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -128,6 +129,24 @@ func ageText(d time.Duration) string {
 	return d.String()
 }
 
+// labelsText renders the box's labels the way docker prints them in a table:
+// sorted, key=value, comma separated.
+func labelsText(labels map[string]string) string {
+	if len(labels) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+"="+labels[k])
+	}
+	return strings.Join(parts, ",")
+}
+
 func mountsText(ms []mountSpec) string {
 	parts := make([]string, 0, len(ms))
 	for _, m := range ms {
@@ -208,7 +227,7 @@ func psEntries(all bool, now time.Time) ([]psEntry, error) {
 			Ports:      portsText(spec.Ports),
 			Mounts:     mountsText(spec.Mounts),
 			Networks:   netName(spec.Net),
-			Labels:     "",
+			Labels:     labelsText(spec.Labels),
 			Size:       "",
 			LocalVols:  "",
 		})

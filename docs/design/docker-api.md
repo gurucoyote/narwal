@@ -29,6 +29,25 @@ Agent später rätselt, warum sein Limit nicht wirkt.
 - Der Socket hat 0600 bzw. die Gruppe der Aufrufers; ein Agent bekommt ihn über
   `DOCKER_HOST=unix://...`.
 
+## Was schon läuft (08.12.2026)
+
+Schritt 1 des Plans ist gebaut (`internal/narwal/api.go`) und mit der
+offiziellen Go-SDK gemessen: `client.NewClientWithOpts(client.FromEnv,
+client.WithAPIVersionNegotiation())` gegen `DOCKER_HOST=unix://...` beantwortet
+`Ping` (API 1.43, OS linux), `ServerVersion`, `ImageList`, `ImagePull`
+(Fortschritt als JSON-Zeilen, "Image is up to date" wenn nichts geholt wurde),
+`ContainerList` (mit Labels), `ContainerLogs` (Rahmenformat, die SDK packt ihn
+aus) und `ContainerInspect`. Alles andere antwortet 404 mit einer Nachricht, die
+die angebotenen Pfade nennt.
+
+Dazu, weil ein Agent ohne sie seine Boxen nicht wiederfindet: `run -l K=V`,
+`labels:` im Compose-Service (plus `com.docker.compose.project` und
+`com.docker.compose.service`) und `ps --filter label=K[=V]`.
+
+Zwei Grenzen, die bleiben: Logs sind reine stdout-Rahmen, weil eine Box beide
+Ströme in eine Datei schreibt; und der Socket hat 0600, weil es keine
+Authentifizierung gibt.
+
 ## Was ein Agent wirklich aufruft
 
 Aus den SDKs bekannt, in dieser Reihenfolge des Nutzens:

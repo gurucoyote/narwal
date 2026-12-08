@@ -69,11 +69,41 @@ service_completed_successfully`, udp ports, a port without a host port. The
 full table, and what is read but cannot take effect, is in
 docs/design/narwal-compose-support.md.
 
+## The Docker API
+
+An agent's tooling speaks docker, so narwal answers in it - for the part narwal
+can do. `narwal api` serves the Docker Engine API on a socket; it is a command,
+not a service, so the socket exists while it runs and nothing else:
+
+    narwal api &                      # unix://$XDG_RUNTIME_DIR/narwal/docker.sock
+    export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/narwal/docker.sock
+    docker ps
+    docker logs NAME
+
+Served: `/_ping`, `/version`, `/info`, `/images/json`, `/images/create`,
+`/images/{name}/json`, `/containers/json`, `/containers/{id}/json`,
+`/containers/{id}/logs` - the handshake, the images, the boxes as they are, and
+their output. Working with the official Go SDK is measured, not assumed:
+`Ping`, `ServerVersion`, `ImageList`, `ImagePull`, `ContainerList`,
+`ContainerLogs` and `ContainerInspect` all answer (docs/measurements.md).
+
+Everything else is refused with docker's error shape and a reason naming what
+narwal serves, never answered half-filled: no `build`, no swarm, no volumes, no
+networks, no exec yet, and `create`/`start` are next (docs/design/docker-api.md).
+Two limits worth knowing: the log stream is stdout-only frames, because a box
+writes both streams into one file, and the API never opens a port.
+
+Boxes carry labels, the way docker tools find and clean up what they made:
+`run -l KEY=VALUE`, `labels:` in a compose service, and `ps --filter
+label=KEY[=VALUE]`. A compose box gets `com.docker.compose.project` and
+`com.docker.compose.service` beside its own.
+
 ## What it does not do
 
-- no daemon, no socket, no Docker API; nothing keeps running in the background
-  to watch a box, which is why `restart: always` applies at start and at the
-  next `up`, not continuously
+- no daemon, no Docker API service; nothing keeps running in the background to
+  watch a box, which is why `restart: always` applies at start and at the next
+  `up`, not continuously. The API is `narwal api`, a command whose socket exists
+  only while it runs
 - no cgroups: memory, CPU and pid limits are not applied, and the compose file
   says so instead of pretending
 - the seccomp deny list is short and belongs to narwal, not to Docker: kernel

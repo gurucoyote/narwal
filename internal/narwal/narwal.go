@@ -40,7 +40,13 @@ Commands:
                        build an image from a Dockerfile; RUN steps are cached
                        unless --no-cache is given (--no-cache runs every step
                        and stores nothing)
-  ps [--all]           list running boxes (--all: stopped ones too)
+  ps [--all] [--filter label=K[=V]]
+                       list running boxes (--all: stopped ones too)
+  api [--listen unix://PATH]
+                       serve the Docker Engine API on a socket, so an agent's
+                       docker tooling talks to narwal (default
+                       $XDG_RUNTIME_DIR/narwal/docker.sock, as root
+                       /run/narwal/docker.sock); no port, no daemon
   cp SRC DST           copy between the host and a box or an image
   exec [-i] [-e K=V] NAME CMD [ARGS...]
                        run a command inside a running box
@@ -134,17 +140,22 @@ func versionString() string {
 // commandHelp is what "narwal CMD --help" prints: one line per command, in the
 // same words the main help uses.
 var commandHelp = map[string]string{
-	"pull":     "usage: narwal pull IMAGE",
-	"images":   "usage: narwal images [--format json]",
-	"load":     "usage: narwal load [-i FILE]",
-	"save":     "usage: narwal save IMAGE [-o FILE]",
-	"tag":      "usage: narwal tag SOURCE TARGET",
-	"inspect":  "usage: narwal inspect NAME|IMAGE",
-	"start":    "usage: narwal start NAME",
-	"restart":  "usage: narwal restart NAME",
-	"run":      "usage: narwal run [flags] IMAGE [ARGS...]  (narwal --help lists the flags)",
-	"build":    "usage: narwal build [-t NAME] [-f DOCKERFILE] [--net MODE] [--build-arg K=V] [CONTEXT]",
-	"ps":       "usage: narwal ps [--all] [--format json]",
+	"pull":    "usage: narwal pull IMAGE",
+	"images":  "usage: narwal images [--format json]",
+	"load":    "usage: narwal load [-i FILE]",
+	"save":    "usage: narwal save IMAGE [-o FILE]",
+	"tag":     "usage: narwal tag SOURCE TARGET",
+	"inspect": "usage: narwal inspect NAME|IMAGE",
+	"start":   "usage: narwal start NAME",
+	"restart": "usage: narwal restart NAME",
+	"run":     "usage: narwal run [flags] IMAGE [ARGS...]  (narwal --help lists the flags)",
+	"build":   "usage: narwal build [-t NAME] [-f DOCKERFILE] [--net MODE] [--build-arg K=V] [CONTEXT]",
+	"ps":      "usage: narwal ps [--all] [--format json] [--filter label=K[=V]]",
+	"api": "usage: narwal api [--listen unix://PATH]\n" +
+		"  serves /_ping, /version, /info, /images/json, /images/create,\n" +
+		"  /images/{name}/json, /containers/json, /containers/{id}/json and\n" +
+		"  /containers/{id}/logs; everything else is refused with a reason\n" +
+		"  (docs/design/docker-api.md). One command, one socket, no daemon.",
 	"cp":       "usage: narwal cp SRC DST",
 	"exec":     "usage: narwal exec [-i] [-e K=V] [-u USER] NAME CMD [ARGS...]",
 	"logs":     "usage: narwal logs NAME",
@@ -226,6 +237,8 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 		return runImages(rest, stdout, stderr)
 	case "run":
 		return runRun(rest, stdin, stdout, stderr)
+	case "api":
+		return runAPI(rest, stdout, stderr)
 	case "ps":
 		return runPS(rest, stdout, stderr)
 	case "logs":

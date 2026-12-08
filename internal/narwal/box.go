@@ -54,7 +54,17 @@ func runPS(args []string, stdout, stderr *os.File) int {
 		reconcileAllNets()
 	}
 	all, jsonOut := false, false
+	var wantLabels []string
 	for i := 0; i < len(args); i++ {
+		if v, ok := flagValue(args, &i, "--filter", "-f"); ok {
+			v = strings.TrimPrefix(v, "label=")
+			if v == "" || strings.HasPrefix(v, "=") && len(v) == 1 {
+				fmt.Fprintln(stderr, "narwal ps: --filter takes label=KEY or label=KEY=VALUE")
+				return 2
+			}
+			wantLabels = append(wantLabels, v)
+			continue
+		}
 		switch a := args[i]; {
 		case a == "-a" || a == "--all":
 			all = true
@@ -73,6 +83,15 @@ func runPS(args []string, stdout, stderr *os.File) int {
 		fmt.Fprintf(stderr, "narwal ps: %v\n", err)
 		return 1
 	}
+	if len(wantLabels) > 0 {
+		var kept []psEntry
+		for _, e := range entries {
+			if labelsMatch(e.Labels, wantLabels) {
+				kept = append(kept, e)
+			}
+		}
+		entries = kept
+	}
 	if jsonOut {
 		for _, e := range entries {
 			printJSONLine(stdout, e)
@@ -90,6 +109,36 @@ func runPS(args []string, stdout, stderr *os.File) int {
 			shortOf(e.ID), e.Image, cmd, e.RunningFor, e.Status, e.Ports, e.Names)
 	}
 	return intErr(w.Flush())
+}
+
+// labelsMatch answers docker's label filter: "k" asks for the key, "k=v" for
+// both parts.
+func labelsMatch(labels string, want []string) bool {
+	have := map[string]bool{}
+	for _, kv := range strings.Split(labels, ",") {
+		if kv != "" {
+			have[kv] = true
+		}
+	}
+	for _, w := range want {
+		if have[w] {
+			continue
+		}
+		if !strings.Contains(w, "=") {
+			found := false
+			for kv := range have {
+				if strings.HasPrefix(kv, w+"=") {
+					found = true
+					break
+				}
+			}
+			if found {
+				continue
+			}
+		}
+		return false
+	}
+	return true
 }
 
 // shortOf trims an ID the way Docker prints it in a table (12 digits).

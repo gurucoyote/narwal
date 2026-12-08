@@ -30,6 +30,7 @@ type composeService struct {
 	Command       composeStringList   `yaml:"command,omitempty"`
 	Entrypoint    composeStringList   `yaml:"entrypoint,omitempty"`
 	Environment   composeEnv          `yaml:"environment,omitempty"`
+	Labels        composeEnv          `yaml:"labels,omitempty"`
 	Ports         []string            `yaml:"ports,omitempty"`
 	Volumes       []string            `yaml:"volumes,omitempty"`
 	Networks      composeStringList   `yaml:"networks,omitempty"`

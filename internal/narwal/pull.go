@@ -266,13 +266,13 @@ func (g *registry) fetchBlob(digest, path string) error {
 
 // pull fetches and unpacks an image. It returns the store directory that holds
 // the rootfs.
-func pull(imageRef string, stderr *os.File) (string, error) {
+func pull(imageRef string, progress io.Writer) (string, error) {
 	r, err := parseRef(imageRef)
 	if err != nil {
 		return "", err
 	}
 	g := newRegistry(r)
-	fmt.Fprintf(stderr, "narwal: pulling %s\n", r.String())
+	fmt.Fprintf(progress, "narwal: pulling %s\n", r.String())
 
 	m, digest, err := g.fetchManifest(r.Tag)
 	if err != nil {
@@ -282,7 +282,7 @@ func pull(imageRef string, stderr *os.File) (string, error) {
 	marker := filepath.Join(dir, "manifest-digest")
 	if b, err := os.ReadFile(marker); err == nil && strings.TrimSpace(string(b)) == digest {
 		if _, err := os.Stat(filepath.Join(dir, "image.json")); err == nil {
-			fmt.Fprintf(stderr, "narwal: %s is already unpacked\n", r.key())
+			fmt.Fprintf(progress, "narwal: %s is already unpacked\n", r.key())
 			return dir, nil
 		}
 	}
@@ -321,7 +321,7 @@ func pull(imageRef string, stderr *os.File) (string, error) {
 	os.Remove(cfgTmp)
 
 	for i, layer := range m.Layers {
-		fmt.Fprintf(stderr, "narwal: layer %d/%d %s\n", i+1, len(m.Layers), shortDigest(layer.Digest))
+		fmt.Fprintf(progress, "narwal: layer %d/%d %s\n", i+1, len(m.Layers), shortDigest(layer.Digest))
 		tmp := filepath.Join(stage, fmt.Sprintf("layer-%d.tar", i))
 		if err := g.fetchBlob(layer.Digest, tmp); err != nil {
 			return "", err
@@ -339,7 +339,7 @@ func pull(imageRef string, stderr *os.File) (string, error) {
 		os.RemoveAll(stage)
 		return "", err
 	}
-	fmt.Fprintf(stderr, "narwal: %s unpacked\n", r.key())
+	fmt.Fprintf(progress, "narwal: %s unpacked\n", r.key())
 	return dir, nil
 }
 
