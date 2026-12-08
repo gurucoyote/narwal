@@ -1255,3 +1255,21 @@ Alle Proben als uid 1000, WSL2 Alpine, Kernel 6.18.
   `ssh-keygen -Y verify` -> "Good narwal signature". minisign wurde verworfen:
   die lokal erzeugten 2.0-Schlüssel kann das minisign 0.12 der Paketquellen
   nicht prüfen.
+
+## narwal v0.2.0: erstes signiertes Release (08.12.2026)
+
+- Tag `v0.2.0` auf `8c05cbf`, Release-Lauf 48052820108: `check` und alle drei
+  Builds grün, `publish` **rot**: `Unable to open allowed keys file
+  "../docs/release-allowed-signers": No such file or directory` - der
+  Publish-Job lädt nur die Artefakte, den Schlüssel hatte er nicht. Behoben
+  mit einem Checkout (sparse, nur `docs`) im Publish-Job, Commit `f6d3209`;
+  das Tag blieb, der Lauf wurde per `workflow_dispatch -f version=v0.2.0`
+  wiederholt (48053137589, grün).
+- Artefakte (`gh release download v0.2.0`): amd64 3.560.928 B, arm64
+  3.185.767 B, windows 5.608.043 B, `SHA256SUMS` 302 B,
+  `SHA256SUMS.sig` 298 B. `sha256sum -c SHA256SUMS` dreimal OK;
+  `ssh-keygen -Y verify -f docs/release-allowed-signers -I narwal-release
+  -n narwal -s SHA256SUMS.sig < SHA256SUMS` -> `Good "narwal" signature`.
+- Das heruntergeladene Binary meldet `narwal v0.2.0`; als uid 1000 läuft eine
+  Box (seccomp: `mount: permission denied`, `unshare: Operation not
+  permitted`), eine keep-id-Box gibt per `exec` `uid=1212`, mit `-u root` 0.
