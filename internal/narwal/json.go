@@ -67,7 +67,10 @@ type versionEntry struct {
 }
 
 type versionHalf struct {
-	Version    string `json:"Version"`
+	Version string `json:"Version"`
+	// Host is only set when narwal is embedded, e.g. "akmesh v0.3.0"; docker's
+	// own version output has no such field and does not miss it.
+	Host       string `json:"Host,omitempty"`
 	APIVersion string `json:"ApiVersion"`
 	GoVersion  string `json:"GoVersion"`
 	Os         string `json:"Os"`
@@ -355,7 +358,7 @@ func runVersion(args []string, stdout, stderr *os.File) int {
 		fmt.Fprintln(stdout, versionString())
 		return 0
 	}
-	half := versionHalf{Version: version.Get(), APIVersion: "1.0", GoVersion: runtime.Version(),
-		Os: runtime.GOOS, Arch: runtime.GOARCH}
+	half := versionHalf{Version: version.Get(), Host: version.Host, APIVersion: "1.0",
+		GoVersion: runtime.Version(), Os: runtime.GOOS, Arch: runtime.GOARCH}
 	return printJSONLine(stdout, versionEntry{Client: half, Server: half})
 }

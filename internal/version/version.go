@@ -21,6 +21,11 @@ import (
 // info, and fall back to "dev" when that has nothing to say.
 var Version = ""
 
+// Host names the binary that carries this one, when that is not the narwal
+// command itself. akmesh embeds the command and stamps its own release here, so
+// "narwal version" can say both: which narwal it is, and inside what.
+var Host = ""
+
 // Get is the number the binary reports.
 func Get() string {
 	if Version != "" {
@@ -58,5 +63,8 @@ func isRelease(v string) bool {
 // Line is what "narwal version" prints: the name the binary answers to, then
 // the number. "dev" says this is not a release instead of pretending.
 func Line(name string) string {
+	if Host != "" {
+		return fmt.Sprintf("%s %s (in %s)", name, Get(), Host)
+	}
 	return fmt.Sprintf("%s %s", name, Get())
 }

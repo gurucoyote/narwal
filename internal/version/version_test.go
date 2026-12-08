@@ -43,3 +43,18 @@ func TestGetWithoutLinkFlagIsDev(t *testing.T) {
 		t.Fatalf("Get() = %q without a link flag; a working copy is not a release", got)
 	}
 }
+
+// An embedded narwal names its host next to its own number, so a report from a
+// run inside akmesh says both.
+func TestLineNamesTheHost(t *testing.T) {
+	oldV, oldH := Version, Host
+	defer func() { Version, Host = oldV, oldH }()
+	Version, Host = "v0.1.5", "akmesh v0.3.0"
+	if got, want := Line("narwal"), "narwal v0.1.5 (in akmesh v0.3.0)"; got != want {
+		t.Fatalf("Line() = %q, want %q", got, want)
+	}
+	Host = ""
+	if got, want := Line("narwal"), "narwal v0.1.5"; got != want {
+		t.Fatalf("Line() = %q, want %q", got, want)
+	}
+}
