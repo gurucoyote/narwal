@@ -1153,3 +1153,21 @@ Umgebung: WSL2 Alpine, Kernel 6.18.58.1, Aufrufer uid 1000.
   `uid=0(root)`, Exit 0.
 - Entscheidung durch `usernsFor` (run.go), Tests in run_test.go (5 Faelle:
   fremde id, Wort des Aufrufers, root, uid 0, Aufloese-Fehler).
+
+## narwal: v0.1.4 veroeffentlicht (08.12.2026)
+
+- Tag v0.1.4 auf d764486, Release-Lauf 48030571399 gruen in 1 min 18; der
+  Test-Workflow auf main fuer beide Commits gruen (19 s und 5 min 22 - die
+  Warteschlange war voll).
+- `gh release view v0.1.4 --json assets`: linux-amd64 3,56 MB, linux-arm64
+  3,18 MB, windows-amd64 5,60 MB, `SHA256SUMS` 302 Bytes.
+- `gh release download v0.1.4`, `sha256sum -c SHA256SUMS`: drei mal `OK`;
+  entpackt meldet das Binary `narwal v0.1.4`.
+- Mit dem Artefakt als uid 1000: `run --rm -u 101 alpine sh -c "id; echo geht"`
+  -> `keep-id: the box runs as uid 101 ...`, `uid=101 gid=101 groups=101`,
+  Exit 0; `run --rm uapp` -> `uid=1000(app) gid=2000 groups=2000`. Die
+  Automatik aus narwal-bv0 ist also im Release enthalten.
+- Fallstrick: dieselbe Datei unter dem Namen `narwal-014` gestartet ->
+  `narwal: unknown command "narwal"`, Exit 2. `exec.go:153` und
+  `forward.go:142` erkennen am Basisnamen `narwal`, ob narwal eingebettet
+  laeuft; jede Umbenennung kippt das (Ticket narwal-c6c).
