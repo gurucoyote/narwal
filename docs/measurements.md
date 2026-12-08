@@ -1300,3 +1300,30 @@ Gemessen:
 
 Nicht gemessen: create/start/wait/kill/stop/rm, events, exec, archive, attach -
 das sind die Schritte 2 und 3.
+
+## narwal api: create, start, wait, stop, rm und events (08.12.2026)
+
+Dieselbe Aufstellung wie oben (uid 1000, Store /tmp/nb2/store, Socket unter
+/tmp/nb2/docker.sock), Programm mit der Go-SDK v26.1.4. Gemessen:
+
+- `ContainerCreate` mit `Cmd: sh -c "echo aus-der-sdk; sleep 1; exit 3"` ->
+  Id, `ContainerStart` 204, `ContainerWait` -> **3** (der Exit-Code kommt an),
+  `ContainerLogs` -> `"aus-der-sdk\n"`.
+- `ContainerStop` (t=2) auf einer Box mit `sleep 60` -> 204, `ContainerWait` ->
+  143, sobald die Box Zeit zum Aufbau hatte (dreimal mit `narwal stop`
+  nachgemessen: jedes Mal 143).
+- `ContainerRemove` (force) -> beide Boxen weg, Liste danach leer.
+- `/events`: `ContainerCreate`/`Start`/`Remove` einer Box `sdkevent` ->
+  Aktionen `create`, `start` (die Box endete zwischen zwei Abfragen; der Start
+  wird trotzdem gemeldet, damit die Reihenfolge stimmt).
+- Ein Stopp wenige Millisekunden nach dem Start lieferte 137 statt 143: die
+  Init war mitten im Aufbau, wurde von SIGTERM erwischt und konnte ihren Code
+  nicht mehr schreiben. Vorher blieb in genau diesem Fall die Exit-Datei leer
+  und `wait` **hing für immer** (erster Lauf, 600 s Timeout). Behoben an der
+  Wurzel: die Init setzt ihren Signal-Handler jetzt vor dem Aufbau des Roots,
+  und `launch` legt die Exit-Datei vor dem Start an, damit "leer" und "fehlt"
+  unterscheidbar sind. `wait` antwortet auf eine nicht laufende Box ohne Code
+  mit 137, statt zu warten.
+
+Nicht gebaut: exec, archive, attach (Schritt 3), und Ports/Netz über die API -
+`NetworkMode` ungleich `none` wird mit Grund abgelehnt.

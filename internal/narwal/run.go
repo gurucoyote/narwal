@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -535,6 +536,28 @@ func initBox(args []string, stderr *os.File) int {
 		fmt.Fprintf(stderr, "narwal: init: %v\n", err)
 		return 1
 	}
+	// A stop can arrive before the program exists: "run -d" returns the moment
+	// the init starts, and a stop right after used to kill the init while it was
+	// still building the root - the exit file stayed empty and whoever waited
+	// for the box waited forever (measured 08.12.2026 through the API). So the
+	// handler goes on before the setup, and a stop it catches before the program
+	// runs ends the init with the shell's code for that signal.
+	var programStarted atomic.Bool
+	earlyStops := make(chan os.Signal, 4)
+	signal.Notify(earlyStops, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT)
+	go func() {
+		for s := range earlyStops {
+			if programStarted.Load() {
+				continue // the main loop forwards it to the program
+			}
+			sig, ok := s.(syscall.Signal)
+			if !ok {
+				continue
+			}
+			markExited(exitFile, 128+int(sig))
+			os.Exit(128 + int(sig))
+		}
+	}()
 	// A box in the bridge network has to wait until the host attached its
 	// veth, and then configures the interface itself - it owns the namespace.
 	if spec.Net == "boxnet" {
@@ -615,6 +638,7 @@ func initBox(args []string, stderr *os.File) int {
 		return 127
 	}
 
+	programStarted.Store(true)
 	// Forward what a "stop" sends to the program itself, and reap everything:
 	// as PID 1 this process is the only one that can collect orphans.
 	sigs := make(chan os.Signal, 8)

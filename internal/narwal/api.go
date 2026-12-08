@@ -141,6 +141,10 @@ func (s *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/containers/json":
 		all := truthy(r.URL.Query().Get("all"))
 		apiJSON(w, apiContainers(all, apiLabelFilters(r.URL.Query().Get("filters"))))
+	case path == "/containers/create" && r.Method == http.MethodPost:
+		s.serveCreate(w, r)
+	case path == "/events":
+		s.serveEvents(w, r)
 	case strings.HasPrefix(path, "/containers/"):
 		rest := strings.TrimPrefix(path, "/containers/")
 		switch {
@@ -148,6 +152,16 @@ func (s *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.serveLogs(w, r, strings.TrimSuffix(rest, "/logs"))
 		case strings.HasSuffix(rest, "/json"):
 			s.serveInspect(w, strings.TrimSuffix(rest, "/json"))
+		case strings.HasSuffix(rest, "/start"):
+			s.serveStart(w, r, strings.TrimSuffix(rest, "/start"))
+		case strings.HasSuffix(rest, "/wait"):
+			s.serveWait(w, r, strings.TrimSuffix(rest, "/wait"))
+		case strings.HasSuffix(rest, "/kill"):
+			s.serveKill(w, r, strings.TrimSuffix(rest, "/kill"))
+		case strings.HasSuffix(rest, "/stop"):
+			s.serveStop(w, r, strings.TrimSuffix(rest, "/stop"))
+		case r.Method == http.MethodDelete:
+			s.serveRemove(w, r, rest)
 		default:
 			apiNotServed(w, path)
 		}
@@ -161,7 +175,8 @@ func apiNotServed(w http.ResponseWriter, path string) {
 	apiError(w, http.StatusNotFound, fmt.Sprintf(
 		"narwal does not serve %s. It serves: /_ping, /version, /info, /images/json, "+
 			"/images/create, /images/{name}/json, /containers/json, /containers/{id}/json, "+
-			"/containers/{id}/logs (docs/design/docker-api.md)", path))
+			"/containers/create, /containers/{id}/start|wait|kill|stop|json|logs, "+
+			"DELETE /containers/{id} and /events (docs/design/docker-api.md)", path))
 }
 
 // apiStripVersion drops the "/v1.43" every SDK puts in front of the path.
@@ -194,6 +209,15 @@ func apiLabelFilters(raw string) []string {
 		return nil
 	}
 	return m["label"]
+}
+
+// apiJSONStatus is apiJSON with a status other than 200, for create's 201.
+func apiJSONStatus(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.Encode(v)
 }
 
 func apiJSON(w http.ResponseWriter, v any) {
@@ -465,6 +489,7 @@ func apiContainers(all bool, wantLabels []string) []apiContainer {
 		dir := boxDir(b.Names)
 		st, _ := readBoxState(dir)
 		spec, _ := readSpecOf(dir)
+		state := b.State
 		out = append(out, apiContainer{
 			ID:      b.ID,
 			Names:   []string{"/" + b.Names},
@@ -472,7 +497,7 @@ func apiContainers(all bool, wantLabels []string) []apiContainer {
 			ImageID: b.ImageID,
 			Command: b.Command,
 			Created: st.Created.Unix(),
-			State:   b.State,
+			State:   state,
 			Status:  b.Status,
 			Ports:   apiPorts(spec.Ports),
 			Labels:  labels,

@@ -46,6 +46,14 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 		return 1
 	}
 	defer logFile.Close()
+	// The exit file exists from the first moment the box may be stopped. A stop
+	// in the first milliseconds used to kill the init before it opened the file,
+	// and a waiter could not tell a dead box from one that still runs (measured
+	// 08.12.2026, through the API).
+	if err := os.WriteFile(filepath.Join(dir, "exit"), nil, 0o644); err != nil {
+		fmt.Fprintf(stderr, "narwal: %v\n", err)
+		return 1
+	}
 	// A failed start must not take an existing box with it: start and restart
 	// used to remove a box they had just failed to revive.
 	preexisting := false

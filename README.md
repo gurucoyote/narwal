@@ -81,15 +81,20 @@ not a service, so the socket exists while it runs and nothing else:
     docker logs NAME
 
 Served: `/_ping`, `/version`, `/info`, `/images/json`, `/images/create`,
-`/images/{name}/json`, `/containers/json`, `/containers/{id}/json`,
-`/containers/{id}/logs` - the handshake, the images, the boxes as they are, and
-their output. Working with the official Go SDK is measured, not assumed:
-`Ping`, `ServerVersion`, `ImageList`, `ImagePull`, `ContainerList`,
-`ContainerLogs` and `ContainerInspect` all answer (docs/measurements.md).
+`/images/{name}/json`, `/containers/json`, `/containers/create`,
+`/containers/{id}/json|start|wait|kill|stop|logs`, `DELETE /containers/{id}`
+and `/events` - the handshake, the images, and a box's whole life from created
+to removed, including its exit code. Working with the official Go SDK is
+measured, not assumed: `Ping`, `ServerVersion`, `ImageList`, `ImagePull`,
+`ContainerCreate`, `ContainerStart`, `ContainerWait` (exit code), `ContainerLogs`,
+`ContainerList`, `ContainerInspect`, `ContainerStop` and `ContainerRemove` all
+answer (docs/measurements.md).
 
 Everything else is refused with docker's error shape and a reason naming what
 narwal serves, never answered half-filled: no `build`, no swarm, no volumes, no
-networks, no exec yet, and `create`/`start` are next (docs/design/docker-api.md).
+networks, no exec yet (docs/design/docker-api.md). A create that asks for a
+memory limit, a TTY, a device or a privileged box is refused the same way,
+because a field narwal would ignore is a lie about the box.
 Two limits worth knowing: the log stream is stdout-only frames, because a box
 writes both streams into one file, and the API never opens a port.
 

@@ -214,6 +214,9 @@ func psEntries(all bool, now time.Time) ([]psEntry, error) {
 			continue
 		}
 		state, status, runningFor := statusParts(st, running, code, done, now)
+		if phase := boxPhase(dir, st); phase == "created" {
+			state, status, runningFor = "created", "Created", "Created"
+		}
 		out = append(out, psEntry{
 			ID:         boxID(st),
 			Names:      st.Name,

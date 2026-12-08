@@ -44,9 +44,20 @@ Dazu, weil ein Agent ohne sie seine Boxen nicht wiederfindet: `run -l K=V`,
 `labels:` im Compose-Service (plus `com.docker.compose.project` und
 `com.docker.compose.service`) und `ps --filter label=K[=V]`.
 
+Schritt 2 ist ebenfalls gebaut (`api_lifecycle.go`) und gemessen: `create`
+(Spezifikation, Namen, Labels, Binds; Refusals für TTY, Limits, Devices,
+Privileged, fremde NetworkModes und Restart-Policies), `start` (304 wenn er
+schon läuft), `wait` (Exit-Code), `kill` (Signal per Query), `stop` (SIGTERM,
+dann SIGKILL nach `t`), `DELETE` (409 ohne force bei laufender Box) und
+`/events` (create/start/die/destroy). Boxen in diesem Zustand führt `narwal ps`
+als "Created", bis sie laufen.
+
 Zwei Grenzen, die bleiben: Logs sind reine stdout-Rahmen, weil eine Box beide
 Ströme in eine Datei schreibt; und der Socket hat 0600, weil es keine
-Authentifizierung gibt.
+Authentifizierung gibt. Dazu eine, die aus narwal folgt: wird eine Box während
+des Aufbaus ihres Roots gestoppt (wenige Millisekunden nach dem Start), meldet
+"wait" 137 statt 143, weil die Init den Code nicht mehr schreiben konnte - das
+ist ehrlicher als eine Zahl zu erfinden.
 
 ## Was ein Agent wirklich aufruft
 

@@ -1,0 +1,557 @@
+//go:build linux
+
+package narwal
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// The lifecycle half of the Docker API: create, start, wait, kill, stop, rm and
+// the event stream. Like the reading half it is an adapter - a box created here
+// is a box directory with spec.json and status.json, started through the same
+// launch() that "narwal run -d" uses. There is no second kind of box.
+
+// apiCreateBody is the part of docker's create request narwal reads. Fields
+// outside it are checked by apiRefuseCreate and answered with a reason instead
+// of being dropped: an ignored Memory limit is a lie about the box.
+type apiCreateBody struct {
+	Image      string            `json:"Image"`
+	Cmd        []string          `json:"Cmd"`
+	Entrypoint []string          `json:"Entrypoint"`
+	Env        []string          `json:"Env"`
+	WorkingDir string            `json:"WorkingDir"`
+	User       string            `json:"User"`
+	Hostname   string            `json:"Hostname"`
+	Labels     map[string]string `json:"Labels"`
+	Tty        bool              `json:"Tty"`
+	HostConfig struct {
+		Binds         []string `json:"Binds"`
+		NetworkMode   string   `json:"NetworkMode"`
+		Privileged    bool     `json:"Privileged"`
+		Memory        int64    `json:"Memory"`
+		NanoCpus      int64    `json:"NanoCpus"`
+		Devices       []any    `json:"Devices"`
+		CgroupParent  string   `json:"CgroupParent"`
+		PidMode       string   `json:"PidMode"`
+		IpcMode       string   `json:"IpcMode"`
+		CapAdd        []string `json:"CapAdd"`
+		RestartPolicy struct {
+			Name string `json:"Name"`
+		} `json:"RestartPolicy"`
+	} `json:"HostConfig"`
+}
+
+// serveCreate makes a box that is not running yet, the way docker create does.
+func (s *apiServer) serveCreate(w http.ResponseWriter, r *http.Request) {
+	var body apiCreateBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		apiError(w, http.StatusBadRequest, fmt.Sprintf("the create body is not readable: %v", err))
+		return
+	}
+	if msg := apiRefuseCreate(body); msg != "" {
+		apiError(w, http.StatusBadRequest, msg)
+		return
+	}
+	name := r.URL.Query().Get("name")
+	if name == "" {
+		name = apiRandomName(body.Image)
+	}
+	if err := validName("box", name); err != nil {
+		apiError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	dir := boxDir(name)
+	if dirExists(dir) {
+		apiError(w, http.StatusConflict, fmt.Sprintf("Conflict: a box named %q exists already", name))
+		return
+	}
+	imageRef, err := parseRef(body.Image)
+	if err != nil {
+		apiError(w, http.StatusBadRequest, fmt.Sprintf("No such image: %s", body.Image))
+		return
+	}
+	imgDir := imageDirResolved(imageRef.key())
+	cfg, err := readImageConfig(imgDir)
+	if err != nil {
+		apiError(w, http.StatusNotFound, fmt.Sprintf("No such image: %s (pull it with POST /images/create)", body.Image))
+		return
+	}
+	argv := apiArgv(body, cfg)
+	if len(argv) == 0 {
+		apiError(w, http.StatusBadRequest, "the image has no CMD and the request names none: there is nothing to run")
+		return
+	}
+	cwd := body.WorkingDir
+	if cwd == "" {
+		cwd = cfg.Config.WorkingDir
+	}
+	if cwd == "" {
+		cwd = "/"
+	}
+	user := body.User
+	if user == "" {
+		user = cfg.Config.User
+	}
+	host := body.Hostname
+	if host == "" {
+		host = name
+	}
+	mounts := make([]mountSpec, 0, len(body.HostConfig.Binds))
+	for _, b := range body.HostConfig.Binds {
+		m, err := parseMount(b)
+		if err != nil {
+			apiError(w, http.StatusBadRequest, fmt.Sprintf("HostConfig.Binds: %v", err))
+			return
+		}
+		mounts = append(mounts, m)
+	}
+	spec := runSpec{
+		Rootfs:   filepath.Join(imgDir, "rootfs"),
+		BoxDir:   dir,
+		Argv:     argv,
+		Env:      imageEnv(cfg.Config.Env, body.Env),
+		Cwd:      cwd,
+		Hostname: host,
+		Mounts:   mounts,
+		Net:      "none",
+		User:     user,
+		Labels:   body.Labels,
+	}
+	// The user has to be resolved before anything starts: the ids belong in the
+	// namespace mapping, and a mapping cannot grow later (same reason launch
+	// resolves it, but here it can still be refused with a clear answer).
+	if user != "" {
+		ids, err := resolveUser(spec.Rootfs, user)
+		if err != nil {
+			apiError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		spec.UID, spec.GID, spec.Groups = ids.UID, ids.GID, ids.Groups
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		apiError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := writeSpec(dir, spec); err != nil {
+		os.RemoveAll(dir)
+		apiError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	st := boxState{
+		Name: name, ID: newID(), Image: body.Image, ImageID: imageIDOf(body.Image),
+		Argv: argv, Created: time.Now(),
+	}
+	if err := writeBoxState(dir, st); err != nil {
+		os.RemoveAll(dir)
+		apiError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	// The marker is what tells "created" from "exited" later: both have no
+	// running pid.
+	if err := os.WriteFile(filepath.Join(dir, "created"), nil, 0o644); err != nil {
+		os.RemoveAll(dir)
+		apiError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	apiJSONStatus(w, http.StatusCreated, map[string]any{"Id": st.ID, "Warnings": []string{}})
+}
+
+// apiRefuseCreate names what narwal cannot honour. An empty answer means the
+// request is inside what narwal does.
+func apiRefuseCreate(b apiCreateBody) string {
+	switch {
+	case b.Tty:
+		return "narwal does not allocate a TTY: a box's output is a pipe. Remove Tty/-t"
+	case b.HostConfig.Privileged:
+		return "narwal does not run privileged boxes: they would be the caller with a different root"
+	case b.HostConfig.Memory > 0 || b.HostConfig.NanoCpus > 0:
+		return "narwal applies no cgroup limits, so HostConfig.Memory and HostConfig.NanoCpus would be ignored. Remove them"
+	case len(b.HostConfig.Devices) > 0:
+		return "narwal does not pass devices into a box"
+	case b.HostConfig.CgroupParent != "":
+		return "narwal has no cgroups, so CgroupParent means nothing"
+	case b.HostConfig.PidMode != "" && b.HostConfig.PidMode != "private":
+		return fmt.Sprintf("narwal boxes always get their own pid namespace, so PidMode %q is refused", b.HostConfig.PidMode)
+	case b.HostConfig.IpcMode != "" && b.HostConfig.IpcMode != "private":
+		return fmt.Sprintf("narwal boxes always get their own ipc namespace, so IpcMode %q is refused", b.HostConfig.IpcMode)
+	case len(b.HostConfig.CapAdd) > 0:
+		return "narwal does not tune capabilities: CapAdd is refused, not half applied"
+	case b.HostConfig.NetworkMode != "" && b.HostConfig.NetworkMode != "none":
+		return fmt.Sprintf("narwal api serves boxes on the none network only so far; NetworkMode %q is not built yet (docs/design/docker-api.md)", b.HostConfig.NetworkMode)
+	case b.HostConfig.RestartPolicy.Name != "" && b.HostConfig.RestartPolicy.Name != "no":
+		return fmt.Sprintf("narwal restarts a box at start, not continuously, so RestartPolicy %q is refused", b.HostConfig.RestartPolicy.Name)
+	}
+	return ""
+}
+
+// apiArgv builds the command: an explicit entrypoint replaces the image's, an
+// explicit cmd replaces its cmd, and an empty one keeps what the image says.
+func apiArgv(b apiCreateBody, cfg imageConfig) []string {
+	var argv []string
+	switch {
+	case len(b.Entrypoint) > 0:
+		argv = append(argv, b.Entrypoint...)
+		if len(b.Cmd) > 0 {
+			argv = append(argv, b.Cmd...)
+		} else {
+			argv = append(argv, cfg.Config.Cmd...)
+		}
+	case len(b.Cmd) > 0:
+		argv = append(argv, cfg.Config.Entrypoint...)
+		argv = append(argv, b.Cmd...)
+	default:
+		argv = append(argv, cfg.Config.Entrypoint...)
+		argv = append(argv, cfg.Config.Cmd...)
+	}
+	return argv
+}
+
+// apiRandomName is docker's shape: the image's own name, an underscore, six
+// hex digits.
+func apiRandomName(image string) string {
+	base := image
+	if i := strings.LastIndexByte(base, '/'); i >= 0 {
+		base = base[i+1:]
+	}
+	if i := strings.IndexByte(base, ':'); i >= 0 {
+		base = base[:i]
+	}
+	if base == "" || base == "scratch" {
+		base = "box"
+	}
+	id := newID()
+	if len(id) > 6 {
+		id = id[:6]
+	}
+	return base + "_" + id
+}
+
+// serveStart runs the box in the background, the way docker start does.
+func (s *apiServer) serveStart(w http.ResponseWriter, r *http.Request, ref string) {
+	dir, err := apiFindBox(ref)
+	if err != nil {
+		apiError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	name := filepath.Base(dir)
+	st, err := readBoxState(dir)
+	if err != nil {
+		apiError(w, http.StatusInternalServerError, fmt.Sprintf("%s has no status: %v", name, err))
+		return
+	}
+	spec, ok := readSpecOf(dir)
+	if !ok {
+		apiError(w, http.StatusInternalServerError, fmt.Sprintf("%s has no spec.json any more", name))
+		return
+	}
+	if boxPhase(dir, st) == "running" {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	// A fresh start: the old exit code would end wait immediately.
+	os.Remove(filepath.Join(dir, "exit"))
+	os.Remove(filepath.Join(dir, "created"))
+	spec.BoxDir = dir
+	if err := writeSpec(dir, spec); err != nil {
+		apiError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := os.WriteFile(filepath.Join(dir, "log"), nil, 0o644); err != nil {
+		apiError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	devNull, _ := os.OpenFile("/dev/null", os.O_RDWR, 0)
+	if devNull != nil {
+		defer devNull.Close()
+	}
+	if code := launch(dir, name, st.Image, spec.Net, spec.Argv, true, false, st.ID, true, devNull, devNull, s.logFile()); code != 0 {
+		apiError(w, http.StatusInternalServerError, fmt.Sprintf("the box did not start (exit %d, see GET /containers/%s/logs)", code, name))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// logFile is where launch writes what it has to say: the server's stderr.
+func (s *apiServer) logFile() *os.File {
+	if s.stderr != nil {
+		return s.stderr
+	}
+	return os.Stderr
+}
+
+// serveWait holds the request open until the box ends, then answers the code.
+func (s *apiServer) serveWait(w http.ResponseWriter, r *http.Request, ref string) {
+	dir, err := apiFindBox(ref)
+	if err != nil {
+		apiError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	for {
+		if code, done := apiExitCode(dir); done {
+			apiJSON(w, map[string]any{"StatusCode": code, "Error": nil})
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// apiExitCode answers even when the box could not write its code: an exit file
+// with nothing in it means the init was killed before it could, and docker
+// reports a box that had to be killed as 137. Answering "still running" forever
+// would be worse - a wait that never ends is a hang, not honesty.
+func apiExitCode(dir string) (int, bool) {
+	if code, done := readExitCode(dir); done {
+		return code, true
+	}
+	st, err := readBoxState(dir)
+	if err != nil {
+		return 0, false
+	}
+	switch boxPhase(dir, st) {
+	case "running", "created":
+		return 0, false
+	}
+	// Not running and no code written: the init was killed before it could
+	// write one (a stop in the first moments of a box). docker's number for a
+	// box that had to be killed is 137.
+	return 137, true
+}
+
+// serveKill sends one signal. docker's default here is SIGKILL.
+func (s *apiServer) serveKill(w http.ResponseWriter, r *http.Request, ref string) {
+	dir, err := apiFindBox(ref)
+	if err != nil {
+		apiError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	st, err := readBoxState(dir)
+	if err != nil {
+		apiError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if _, done := readExitCode(dir); done || !boxAlive(st.PID) || !boxIsProcess(st.PID, dir) {
+		apiError(w, http.StatusConflict, fmt.Sprintf("You cannot kill a box that is not running: %s", ref))
+		return
+	}
+	sig := syscall.SIGKILL
+	if q := r.URL.Query().Get("signal"); q != "" {
+		s2 := unix.SignalNum(q)
+		if s2 == 0 {
+			apiError(w, http.StatusBadRequest, fmt.Sprintf("Invalid signal: %s", q))
+			return
+		}
+		sig = s2
+	}
+	if err := syscall.Kill(st.PID, sig); err != nil {
+		apiError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// serveStop ends the box with SIGTERM, then SIGKILL after the timeout.
+func (s *apiServer) serveStop(w http.ResponseWriter, r *http.Request, ref string) {
+	dir, err := apiFindBox(ref)
+	if err != nil {
+		apiError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	st, err := readBoxState(dir)
+	if err != nil {
+		apiError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if boxPhase(dir, st) != "running" {
+		// docker's answer for a box that is already down.
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	timeout := 10 * time.Second
+	if q := r.URL.Query().Get("t"); q != "" {
+		if n, err := time.ParseDuration(q + "s"); err == nil {
+			timeout = n
+		}
+	}
+	if err := stopBox(dir, filepath.Base(dir), timeout); err != nil {
+		apiError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// serveRemove deletes the box directory; a running box needs force, as in
+// docker.
+func (s *apiServer) serveRemove(w http.ResponseWriter, r *http.Request, ref string) {
+	dir, err := apiFindBox(ref)
+	if err != nil {
+		apiError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	name := filepath.Base(dir)
+	st, err := readBoxState(dir)
+	if err == nil && boxPhase(dir, st) == "running" {
+		if !truthy(r.URL.Query().Get("force")) {
+			apiError(w, http.StatusConflict, fmt.Sprintf("You cannot remove a running container %s. Stop the container before attempting removal or force remove", name))
+			return
+		}
+		stopBox(dir, name, 5*time.Second)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		apiError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// serveEvents streams what changes in the store: a box appears, starts, ends,
+// disappears. There is no daemon recording it, so the stream is a poll of the
+// directories - and it says so by only answering for changes from now on.
+func (s *apiServer) serveEvents(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+
+	seen := map[string]string{}
+	started := map[string]bool{}
+	for id, phase := range apiPhases() {
+		seen[id] = phase
+		if phase != "created" {
+			started[id] = true
+		}
+	}
+	emit := func(action string, id, name, image string) bool {
+		ev := map[string]any{
+			"Type":   "container",
+			"Action": action,
+			"status": action,
+			"Actor": map[string]any{
+				"ID":         id,
+				"Attributes": map[string]string{"name": name, "image": image},
+			},
+			"scope":    "local",
+			"time":     time.Now().Unix(),
+			"timeNano": time.Now().UnixNano(),
+		}
+		return enc.Encode(ev) == nil
+	}
+	for {
+		phases := apiPhases()
+		ids := make([]string, 0, len(phases))
+		for id := range phases {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			phase := phases[id]
+			prev, known := seen[id]
+			if known && prev == phase {
+				continue
+			}
+			name, image := apiBoxNames(id)
+			if !known {
+				if !emit("create", id, name, image) {
+					return
+				}
+			}
+			// A box that was created and ended between two polls never showed
+			// as running; docker's stream would still have its start, so it is
+			// sent before the die rather than left out.
+			if phase != "created" && !started[id] {
+				started[id] = true
+				if !emit("start", id, name, image) {
+					return
+				}
+			}
+			if phase == "exited" && prev != "exited" {
+				if !emit("die", id, name, image) {
+					return
+				}
+			}
+			seen[id] = phase
+		}
+		for id := range seen {
+			if _, still := phases[id]; !still {
+				name, image := apiBoxNames(id)
+				if !emit("destroy", id, name, image) {
+					return
+				}
+				delete(seen, id)
+				delete(started, id)
+			}
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// apiPhases maps every box id to its phase.
+func apiPhases() map[string]string {
+	out := map[string]string{}
+	entries, err := os.ReadDir(boxesDir())
+	if err != nil {
+		return out
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(boxesDir(), e.Name())
+		st, err := readBoxState(dir)
+		if err != nil {
+			continue
+		}
+		if st.Name == "" {
+			st.Name = e.Name()
+		}
+		out[boxID(st)] = boxPhase(dir, st)
+	}
+	return out
+}
+
+// apiBoxNames answers the name and image belonging to a box id, for an event
+// that may be about a box that just disappeared.
+func apiBoxNames(id string) (string, string) {
+	entries, err := os.ReadDir(boxesDir())
+	if err != nil {
+		return "", ""
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(boxesDir(), e.Name())
+		st, err := readBoxState(dir)
+		if err != nil {
+			continue
+		}
+		if st.Name == "" {
+			st.Name = e.Name()
+		}
+		if boxID(st) == id {
+			return st.Name, st.Image
+		}
+	}
+	return "", ""
+}

@@ -278,10 +278,51 @@ func runStop(args []string, stdout, stderr *os.File, remove bool) int {
 
 // stopOne is one box, end to end: signal it if it still runs, give its network
 // place back, and remove the directory when that is what was asked.
-func stopOne(name string, stdout, stderr *os.File, remove bool) int {
-	dir := boxDir(name)
+// boxPhase says where a box stands, from the files it left: created (made by
+// the API's create and never started), running, or exited.
+func boxPhase(dir string, st boxState) string {
+	if _, done := readExitCode(dir); done {
+		return "exited"
+	}
+	if boxAlive(st.PID) {
+		return "running"
+	}
+	if _, err := os.Stat(filepath.Join(dir, "created")); err == nil {
+		return "created"
+	}
+	return "exited"
+}
+
+// stopBox ends a box without printing anything: SIGTERM to its PID 1, then
+// SIGKILL after the timeout, and its network place goes back. The CLI and the
+// API both end here, so a stopped box cannot drift between the two.
+func stopBox(dir, name string, timeout time.Duration) error {
 	st, err := readBoxState(dir)
 	if err != nil {
+		return err
+	}
+	_, finished := readExitCode(dir)
+	if !finished && boxAlive(st.PID) && boxIsProcess(st.PID, dir) {
+		syscall.Kill(st.PID, syscall.SIGTERM)
+		deadline := time.Now().Add(timeout)
+		for time.Now().Before(deadline) {
+			if !boxAlive(st.PID) {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if boxAlive(st.PID) {
+			syscall.Kill(st.PID, syscall.SIGKILL)
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	releaseBoxNet(dir, name)
+	return nil
+}
+
+func stopOne(name string, stdout, stderr *os.File, remove bool) int {
+	dir := boxDir(name)
+	if _, err := readBoxState(dir); err != nil {
 		// A leftover directory has no state and no box; rm is exactly the
 		// command meant to take it away, so it must not refuse.
 		if remove {
@@ -298,23 +339,11 @@ func stopOne(name string, stdout, stderr *os.File, remove bool) int {
 		return 1
 	}
 	// A box that already wrote its exit code is done; its pid may belong to
-	// something else by now, so nothing gets signalled.
-	_, finished := readExitCode(dir)
-	if !finished && boxAlive(st.PID) && boxIsProcess(st.PID, dir) {
-		syscall.Kill(st.PID, syscall.SIGTERM)
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			if !boxAlive(st.PID) {
-				break
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-		if boxAlive(st.PID) {
-			syscall.Kill(st.PID, syscall.SIGKILL)
-			time.Sleep(100 * time.Millisecond)
-		}
+	// something else by now, so nothing gets signalled (stopBox checks that).
+	if err := stopBox(dir, name, 5*time.Second); err != nil {
+		fmt.Fprintf(stderr, "narwal: %v\n", err)
+		return 1
 	}
-	releaseBoxNet(dir, name)
 	if remove {
 		if err := os.RemoveAll(dir); err != nil {
 			fmt.Fprintf(stderr, "narwal rm: %v\n", err)

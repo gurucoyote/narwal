@@ -133,6 +133,9 @@ func inspectOneBox(dir, name string) (inspectBox, bool) {
 		pid = 0
 		status = "exited"
 	}
+	if boxPhase(dir, st) == "created" {
+		status = "created"
+	}
 	mounts := make([]inspectMount, 0, len(spec.Mounts))
 	for _, m := range spec.Mounts {
 		mode := "rw"
