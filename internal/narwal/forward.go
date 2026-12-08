@@ -209,6 +209,23 @@ func publishPorts(dir, boxIP string, ports []string, pid int, stderr *os.File) e
 		}
 		go c.Wait()
 		os.WriteFile(filepath.Join(dir, "forward-"+hostPort), []byte(strconv.Itoa(c.Process.Pid)), 0o644)
+		// The child needs a moment to bind. A tool that checks the published
+		// port as soon as "start" returns - testcontainers' reaper does exactly
+		// that, with one retry - would otherwise see a refused port and declare
+		// the box broken (measured 08.12.2026: "external check: check target:
+		// retries: 1"). Started means the port answers.
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			conn, derr := net.DialTimeout("tcp", "127.0.0.1:"+hostPort, 200*time.Millisecond)
+			if derr == nil {
+				conn.Close()
+				break
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("-p %s: the forwarder did not come up: %v", spec, derr)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 	return nil
 }
