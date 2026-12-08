@@ -278,10 +278,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 	if cwd == "" {
 		cwd = "/"
 	}
-	host := hostname
-	if host == "" {
-		host = "narwal"
-	}
+	host := boxHostname(hostname)
 	if name == "" {
 		name = defaultBoxName(image)
 	}
@@ -820,7 +817,7 @@ func setupRoot(spec runSpec) error {
 		}
 	}
 	if err := unix.Sethostname([]byte(spec.Hostname)); err != nil {
-		return fmt.Errorf("set hostname: %w", err)
+		return fmt.Errorf("set hostname %q: %w", spec.Hostname, err)
 	}
 	if err := os.Chdir(newroot); err != nil {
 		return err
@@ -841,6 +838,86 @@ func setupRoot(spec runSpec) error {
 		_ = err
 	}
 	return nil
+}
+
+// boxHostname makes a name the box's kernel takes: 63 bytes at most, and only
+// characters a hostname carries. Docker gives a container its id's first twelve
+// characters; a box keeps its name as long as the name fits. testcontainers
+// names its reaper "reaper_<64 hex>", and that name as hostname was EINVAL, the
+// box died in its init with exit 125 (measured 08.12.2026).
+func boxHostname(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '-', r == '.', r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-.")
+	if len(out) > 63 {
+		out = strings.Trim(out[:63], "-.")
+	}
+	if out == "" {
+		return "narwal"
+	}
+	return out
+}
+
+// resolveInRoot maps a name onto the box's tree and follows symlinks the way
+// the box will see them: an absolute target is read as rooted in root, never in
+// the host's /. The string check in pathInside cannot see that, and an image
+// whose /var/run points at /run made narwal create a file in the host's /run
+// and bind there (measured 08.12.2026 with testcontainers' ryuk image, whose
+// /var/run is an absolute symlink).
+func resolveInRoot(root, rel string) (string, error) {
+	cur := root
+	pending := strings.Split(strings.TrimPrefix(path.Clean("/"+strings.TrimPrefix(rel, "/")), "/"), "/")
+	if len(pending) == 1 && pending[0] == "" {
+		return cur, nil
+	}
+	for hops := 0; len(pending) > 0; {
+		part := pending[0]
+		pending = pending[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			// Climbing above the box is an escape: refuse it here rather than
+			// letting the mount land somewhere the image chose.
+			if cur == filepath.Clean(root) {
+				return "", fmt.Errorf("%q climbs above %s", rel, root)
+			}
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, part)
+		fi, err := os.Lstat(next)
+		if err != nil {
+			// Nothing there yet, and a path that does not exist cannot be a
+			// symlink: the rest can only go where the string says.
+			return filepath.Join(append([]string{next}, pending...)...), nil
+		}
+		if fi.Mode()&os.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		hops++
+		if hops > 40 {
+			return "", fmt.Errorf("%q: more than 40 symlinks on the way", rel)
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return "", err
+		}
+		if path.IsAbs(target) {
+			cur = filepath.Clean(root)
+		}
+		pending = append(strings.Split(path.Clean(target), "/"), pending...)
+	}
+	return cur, nil
 }
 
 // pathInside maps a name from outside - a Dockerfile destination, a WORKDIR, a
@@ -890,7 +967,17 @@ func ensureFile(root, rel string) error {
 }
 
 func bindInto(newroot string, m mountSpec) error {
-	dst := filepath.Join(newroot, filepath.FromSlash(strings.TrimPrefix(m.Dst, "/")))
+	// The target goes through the same resolution as everything else in the
+	// tree: an absolute symlink in the image must not carry the mount out of
+	// the box (measured 08.12.2026: /var/run -> /run created /run/docker.sock
+	// on the host and bound there).
+	dst, err := resolveInRoot(newroot, m.Dst)
+	if err != nil {
+		return fmt.Errorf("bind %s: %v", m.Dst, err)
+	}
+	if !insideRoot(newroot, dst) {
+		return fmt.Errorf("bind %s: leaves the box %s", m.Dst, newroot)
+	}
 	info, err := os.Stat(m.Src)
 	if err != nil {
 		return fmt.Errorf("bind %s: %v", m.Src, err)
