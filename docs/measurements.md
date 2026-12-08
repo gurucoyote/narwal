@@ -1191,3 +1191,17 @@ Umgebung: WSL2 Alpine, Kernel 6.18.58.1, Aufrufer uid 1000.
 - Als root mit demselben umbenannten Binary: `run -d --net boxnet -p
   18083:8080` legt `forward-18083.log` an, der Port nimmt Verbindungen an, ein
   `__forward`-Prozess laeuft - also funktioniert auch der dritte Selbst-Re-Exec.
+
+## narwal: v0.1.5 veroeffentlicht, der Namensfall ist am Artefakt geprueft (08.12.2026)
+
+- Tag v0.1.5 auf 7c76845, Release-Lauf 48032975671 gruen; Assets linux-amd64
+  3,56 MB, linux-arm64 3,18 MB, windows-amd64 5,60 MB, `SHA256SUMS` 302 Bytes.
+- `gh release download v0.1.5`, `sha256sum -c SHA256SUMS`: drei mal `OK`.
+- Die entpackte Datei bewusst als `narwal-1.5` kopiert (der Fall, der in v0.1.4
+  brach) und als uid 1000 gestartet:
+  `./narwal-1.5 version` -> `narwal v0.1.5`;
+  `run --rm alpine sh -c "id; echo laeuft"` -> `uid=0(root)`, Exit 0;
+  `run --rm --userns=keep-id -u 1212 alpine id` -> `uid=1212 gid=1212`, Exit 0;
+  `exec` in eine laufende Box -> `uid=0(root)`, Exit 0.
+- Damit ist der Fix nicht nur im Quellbaum, sondern im veroeffentlichten Binary
+  geprueft.
