@@ -104,11 +104,11 @@ Ports are tcp, `HOST:BOX`, no random host port and no bind to a single host
 address, because narwal's own `-p` is that too. Through the API an empty host
 port is docker's "pick one", and narwal records the number it picked.
 
-A tool that knows this API runs on it: testcontainers-go v0.34.0 starts a
-container, waits for its port, runs a command, copies a file in and out, reads
-the logs and terminates it - with `TESTCONTAINERS_RYUK_DISABLED=true`, because
-its reaper container cannot reach the socket from inside a box (measured
-08.12.2026, docs/measurements.md).
+A tool that knows this API runs on it: testcontainers-go starts a container,
+waits for its port, runs a command, copies a file in and out, reads the logs and
+terminates it - its reaper included, without `TESTCONTAINERS_RYUK_DISABLED`.
+Measured with v0.34.0 (reaper 0.10.2) and v0.45.0 (reaper 0.14.0) on 08.12.2026,
+eight steps green both times (docs/measurements.md).
 
 Everything else is refused with docker's error shape and a reason naming what
 narwal serves, never answered half-filled: no `build`, no swarm, no volumes, no

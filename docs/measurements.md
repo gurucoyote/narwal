@@ -1470,7 +1470,15 @@ Vorher brach der Lauf an drei Stellen ab, und keine davon war Ryuks Schuld:
    -p` nach dem Start des Forwarders, bis der Port eine Verbindung annimmt
    (hoechstens 3 s, danach ein Fehler mit Grund).
 
-Offen und nur notiert: mit laufendem Reaper kam `docker logs` im Schritt 7 leer
-zurueck, mit `TESTCONTAINERS_RYUK_DISABLED` stand dort `GET / HTTP/1.1`. Der
-Port antwortete in beiden Faellen; ob das Log zu frueh gelesen wird, ist nicht
-geklaert.
+Wiederholt mit testcontainers-go v0.45.0 (Reaper `testcontainers/ryuk:0.14.0`):
+ebenfalls acht von acht Schritten gruen, ohne `TESTCONTAINERS_RYUK_DISABLED`. Die
+Version der Demo war keine Grenze, sondern nur der Stand, mit dem sie gebaut war.
+
+Was als Naechstes wie ein Loganzeigefehler aussah, war keiner: `docker logs`
+kam im Schritt 7 leer zurueck. Gemessen mit einer Box, die `echo zeile1` laeuft,
+liefert `/containers/{id}/logs` den Text als Rahmen, sobald die Box ihn
+geschrieben hat - sofort nach dem Start ist die Antwort korrekt leer. Das
+Demo-Image schrieb nichts: busybox' `nc -l` gibt die empfangene Anfrage nicht auf
+stdout aus, die Zeile `GET / HTTP/1.1` aus dem frueheren Lauf kam aus einer
+anderen Fassung des Befehls. Mit einer Marke im Befehl (`echo bereit`) steht
+`7 logs: "bereit\n"` - der Endpunkt ist in Ordnung.

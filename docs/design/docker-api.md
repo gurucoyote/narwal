@@ -95,7 +95,7 @@ Eine Regel fiel dabei auf: die docker-CLI schickt für `docker run -p 8080:80`
 kein Netz; sobald ein Port genannt ist, ist das eine Anfrage nach einem Netz,
 und die Box landet auf der Bridge. `none` plus Ports wird mit Grund abgelehnt.
 
-Schritt 5, der Beweis am Werkzeug (08.12.2026): testcontainers-go v0.34.0
+Schritt 5, der Beweis am Werkzeug (08.12.2026): testcontainers-go v0.34.0 und v0.45.0
 startet einen Container, wartet auf den Port, fuehrt einen Befehl aus, kopiert
 eine Datei hinein und heraus, liest die Logs und beendet ihn - alle acht
 Schritte gruen, mit `TESTCONTAINERS_RYUK_DISABLED=true`. Es hat vier Luecken
