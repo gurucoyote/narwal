@@ -1,0 +1,106 @@
+# Die Docker Engine API für narwal: Erkennen statt Nachbauen
+
+Stand 08.12.2026. Entscheidung von Martin: Ziel ist nicht Vollständigkeit,
+sondern dass ein Agent bekommt, was er kennt und erwartet - docker. Was narwal
+nicht kann, wird klar abgesagt, nicht stillschweigend ignoriert.
+
+## Die Regel
+
+Jede Anfrage endet in einer von drei Arten:
+
+1. Sie läuft auf narwals eigenen Funktionen (dieselben wie `narwal run`, `logs`,
+   `rm`, kein zweiter Weg durch die Hintertür).
+2. Sie wird abgelehnt, im Docker-Fehlerformat `{"message": "..."}`, mit dem
+   Grund: "narwal does not support HostConfig.Memory: no cgroups".
+3. Sie wird nicht angeboten: der Endpunkt fehlt, und die Antwort nennt die
+   Liste, die da ist (404 mit Klartext statt einer halb gefüllten Antwort).
+
+Ein Feld, das wir ignorieren, ist ein Fehler - genau der Punkt, an dem ein
+Agent später rätselt, warum sein Limit nicht wirkt.
+
+## Transport
+
+    narwal api [--listen unix:///run/narwal/docker.sock] [--label k=v]
+
+- Vordergrundbefehl wie `narwal compose up`, kein Dienst, der von selbst läuft.
+  Wer ihn braucht, startet ihn; wer ihn nicht braucht, hat keinen Socket.
+- Voreinstellung: `$XDG_RUNTIME_DIR/narwal/docker.sock`, als root
+  `/run/narwal/docker.sock`. Ein TCP-Port wird nicht angeboten.
+- Der Socket hat 0600 bzw. die Gruppe der Aufrufers; ein Agent bekommt ihn über
+  `DOCKER_HOST=unix://...`.
+
+## Was ein Agent wirklich aufruft
+
+Aus den SDKs bekannt, in dieser Reihenfolge des Nutzens:
+
+| Anfrage | narwal dahinter |
+|---|---|
+| `GET /_ping`, `GET /version` | Konstante: API 1.43, "OK" - SDKs prüfen beides zuerst |
+| `GET /info` | dieselben Zahlen wie `narwal version --format json` |
+| `POST /images/create?fromImage=REF` | `pull` mit Fortschrittsstrom |
+| `GET /images/json` | Store-Inhalt |
+| `POST /containers/create` | `runSpec` bauen (Name, Image, Cmd, Env, Binds, User, Labels) |
+| `POST /containers/{id}/start` | `startBox`, immer im Hintergrund (die API ist asynchron) |
+| `POST /containers/{id}/wait` | Exit-Datei der Box abwarten |
+| `GET /containers/{id}/logs` | Log-Datei, im Docker-Rahmenformat |
+| `GET /containers/json`, `GET /containers/{id}/json` | `ps` / `inspect` |
+| `POST /containers/{id}/kill`, `/stop`, `DELETE /containers/{id}` | Signal, `stop`, `rm` |
+| `GET /events` | create/start/die/destroy aus dem Box-Verzeichnis |
+
+Schritt 2, weil Werkzeuge wie Testcontainers es brauchen:
+
+| `POST /containers/{id}/exec` + `/exec/{id}/start` | `exec` mit gehijackter Verbindung |
+| `GET/PUT /containers/{id}/archive` | Datei in die Box legen/holen |
+| `POST /containers/{id}/attach` | stdin/stdout an die Box |
+
+Was wir ausdrücklich nicht anbieten: `build`, `swarm`, `/volumes`, `/plugins`,
+`/secrets`, `/configs`, Netzwerk-Endpunkte ausser `ls`, Restart-Policies jenseits
+von `no`/`always`, Healthchecks, `--privileged`, `HostConfig.Memory`, `NanoCpus`,
+`Devices`, `CgroupParent`. Jedes davon bekommt im `create` einen 400 mit Grund.
+
+## Was narwal dafür bekommt
+
+Klein und zur Sache:
+
+- `runSpec.Labels` (map) plus `-l/--label` in `run` und `compose`; die API
+  filtert `/containers/json?filters={"label":...}` darauf. Ohne Labels kann
+  ein Agent seine Boxen nicht wiederfinden und nicht aufräumen - das ist der
+  wichtigste Einzelschritt.
+- `narwal api` als Befehl, ein Datei-Lock gegen zwei Instanzen.
+- Der Stream-Rahmen (8 Byte Kopf, dann Nutzlast) für Logs, attach und exec.
+
+## In welcher Reihenfolge
+
+1. Gerüst und Lesen (etwa 500 Zeilen): Socket, `_ping`, `version`, `info`,
+   `/images/json`, `/images/create`, `/containers/json`, `/{id}/json`,
+   `/containers/{id}/logs`. Prüfkriterium: ein Go-Programm mit dem offiziellen
+   Docker-SDK listet Images, zieht eines, liest den Log einer per CLI
+   gestarteten Box.
+2. Leben (etwa 500 Zeilen): `create`, `start`, `wait`, `kill`, `stop`, `rm`,
+   `events`, Labels. Prüfkriterium: `docker run --rm alpine echo hi` mit
+   `DOCKER_HOST` auf den Socket, `docker ps`, `docker logs`, `docker rm`.
+3. Werkzeuge (etwa 400 Zeilen): `exec` mit gehijacktem Strom, `archive`,
+   `attach`. Prüfkriterium: ein Testcontainers-artiger Ablauf - Box starten,
+   exec, Datei hineinlegen, Exit-Code lesen.
+
+Jeder Schritt endet mit einer Messung in docs/measurements.md (welches SDK,
+welche Fassung, welche Anfrage, welche Antwort).
+
+## Wie wir es beweisen
+
+- Nicht mit curl allein: der Beweis ist ein Programm, das die offizielle
+  Docker-SDK benutzt, weil genau das ein Agent tut.
+- Zweitens das docker-CLI als statisches Binary (wie kern es mitliefert) mit
+  `DOCKER_HOST=unix://...`.
+- Der eigene Weg bleibt der bessere: die API ist ein Adapter, kein zweiter
+  Motor. Wer narwal ohne API benutzt, merkt keinen Unterschied.
+
+## Offene Entscheidungen
+
+- Socket-Pfad und ob `narwal api` auch als root laufen darf (heute: ja, dann
+  liegen Boxen wie bei `narwal run` als root).
+- Ob `/containers/create` ein unbekanntes Feld ablehnt, aber bekannte
+  Teilmengen akzeptiert (`HostConfig.Binds` ja, `HostConfig.DNS` nein).
+- Unter akmesh gilt Landlock: der Socket muss in einem erlaubten Verzeichnis
+  liegen, sonst scheitert `bind`. Das ist eine Vorgabe an akmesh, nicht an den
+  Agenten.
