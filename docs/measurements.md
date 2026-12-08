@@ -1397,3 +1397,46 @@ Ohne Port bleibt `NetworkMode: "default"` ein Leben ohne Netz (gemessen: eine
 Box ohne `-p` und ohne `--network` erreicht 10.44.0.2 nicht); mit `-p` schickt
 die CLI "default" plus PortBindings, und genau dann landet die Box auf der
 Bridge.
+
+## testcontainers-go gegen narwal (08.12.2026)
+
+Programm `tcdemo` (testcontainers-go v0.34.0, `TESTCONTAINERS_RYUK_DISABLED=true`,
+root, Store /tmp/nb3, Netz 10.44.0.0/16). Ein Container mit `ExposedPorts:
+["8080/tcp"]`, warten auf den Port, exec, Datei kopieren, Logs, beenden:
+
+    1 start ok
+    2 id: 9a99612a57d8
+    3 mapped port: 44835
+    4 host: localhost
+    5 exec exit=7 ausgabe="aus-dem-exec"
+    6 copy hinein ok, inhalt="hallo von der Platte"
+    7a port antwortet: "tc-antwort"
+    7 logs: ""
+    8 terminate ok
+
+Drei Fehler, die erst testcontainers zeigte - alle behoben:
+
+1. `ExposedPorts` ohne Host-Port: testcontainers schickt `PortBindings` mit
+   leerem `HostPort`, das heißt bei docker "nimm einen freien". narwal lehnte
+   ab. Jetzt wird daraus `0:BOX`; `launch` waehlt den Port vor dem Start, legt
+   ihn in `spec.json` ab, und `docker port`/inspect lesen ihn dort (44835).
+2. `ImageInspect.Size` war ein Text ("4 MB") - docker liefert Bytes, und die
+   SDK bricht mit "cannot unmarshal string into Go struct field ImageInspect.Size
+   of type int64" ab. Jetzt Bytes, plus VirtualSize.
+3. `docker cp` im Werkzeug geht als *gzip*-Tar hinaus: ein 128-Byte-Body, den
+   der tar-Leser als "unexpected EOF" beendet. `PUT /archive` erkennt die
+   gzip-Magic und entpackt vor dem Lesen.
+
+Dazu ein Fehler in narwal, der ohne testcontainers nie aufgefallen waere: der
+`filters`-Parameter von `/containers/json` wurde als `map[string][]string`
+gelesen. Die CLI schickt diese Form, eine SDK die Form `{"label":{"k=v":true}}`.
+Beide Formen werden jetzt gelesen, und ein `name`-Filter wirkt ebenfalls -
+vorher kam jeder Filter leer zurueck und die Liste enthielt jede Box.
+
+Ryuk (der Aufraeumer von testcontainers) laeuft nicht durch: der Container
+startet, kann aber nicht mit dem Socket im Box-`/var/run/docker.sock`
+sprechen ("new reaper: ping: Cannot connect to the Docker daemon at
+unix:///var/run/docker.sock"), auch wenn der Socket dort sichtbar ist
+(`srw------- root root`) und der Server laeuft. Mit
+`TESTCONTAINERS_RYUK_DISABLED=true` laeuft der ganze Ablauf; Ryuk ist ein
+eigenes Ticket.

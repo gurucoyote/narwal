@@ -95,6 +95,18 @@ Eine Regel fiel dabei auf: die docker-CLI schickt für `docker run -p 8080:80`
 kein Netz; sobald ein Port genannt ist, ist das eine Anfrage nach einem Netz,
 und die Box landet auf der Bridge. `none` plus Ports wird mit Grund abgelehnt.
 
+Schritt 5, der Beweis am Werkzeug (08.12.2026): testcontainers-go v0.34.0
+startet einen Container, wartet auf den Port, fuehrt einen Befehl aus, kopiert
+eine Datei hinein und heraus, liest die Logs und beendet ihn - alle acht
+Schritte gruen, mit `TESTCONTAINERS_RYUK_DISABLED=true`. Es hat vier Luecken
+gefunden, die keine SDK-Probe zeigte: einen zufaelligen Host-Port (jetzt `0:BOX`,
+vom Start vergeben und in `spec.json` festgehalten), `ImageInspect.Size` als
+Text statt Bytes, gzip im `PUT /archive`, und einen `filters`-Parameter, der als
+`map[string][]string` gelesen wurde - die CLI schickt diese Form, eine SDK die
+Form `{"label":{"k=v":true}}`, also kam vorher jeder Filter leer zurueck und die
+Liste enthielt jede Box. Ryuk bleibt offen: sein Container startet, erreicht den
+Socket im Box-`/var/run` aber nicht.
+
 Zwei Grenzen, die bleiben: Logs sind reine stdout-Rahmen, weil eine Box beide
 Ströme in eine Datei schreibt; und der Socket hat 0600, weil es keine
 Authentifizierung gibt. Dazu eine, die aus narwal folgt: wird eine Box während

@@ -58,9 +58,9 @@ func TestAPICreateRefusesWhatItCannotDo(t *testing.T) {
 
 	// The ports themselves are translated, and what cannot be forwarded is
 	// named there: a random host port and anything but tcp.
-	if _, err := apiPortsFromBindings(map[string][]apiPortBinding{"80/tcp": {{HostPort: ""}}}); err == nil ||
-		!strings.Contains(err.Error(), "host port") {
-		t.Errorf("random port: %v", err)
+	random, err := apiPortsFromBindings(map[string][]apiPortBinding{"80/tcp": {{HostPort: ""}}})
+	if err != nil || len(random) != 1 || random[0] != "0:80" {
+		t.Errorf("random port: %v (%v), want [0:80]", random, err)
 	}
 	if _, err := apiPortsFromBindings(map[string][]apiPortBinding{"53/udp": {{HostPort: "5353"}}}); err == nil ||
 		!strings.Contains(err.Error(), "tcp") {
@@ -193,7 +193,7 @@ func TestAPICreateMakesAStoppedBox(t *testing.T) {
 	}
 
 	// The list shows it as created, and a second box of that name is refused.
-	if got := apiContainers(true, nil); len(got) != 1 || got[0].State != "created" {
+	if got := apiContainers(true, apiContainerFilter{}); len(got) != 1 || got[0].State != "created" {
 		t.Errorf("containers: %+v", got)
 	}
 	resp2, err := http.Post(srv.URL+"/containers/create?name=made", "application/json", strings.NewReader(body))

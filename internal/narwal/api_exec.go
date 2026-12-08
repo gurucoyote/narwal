@@ -3,6 +3,8 @@
 package narwal
 
 import (
+	"bufio"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -276,6 +278,27 @@ func (s *apiServer) serveAttach(w http.ResponseWriter, r *http.Request, ref stri
 	}
 }
 
+// apiMaybeGunzip unwraps a gzipped archive body; a plain tar is handed back
+// unchanged, and the two magic bytes are enough to tell them apart.
+func apiMaybeGunzip(r io.Reader) (io.Reader, error) {
+	br := bufio.NewReader(r)
+	magic, err := br.Peek(2)
+	if err != nil {
+		if err == io.EOF {
+			return br, nil
+		}
+		return nil, err
+	}
+	if magic[0] == 0x1f && magic[1] == 0x8b {
+		zr, err := gzip.NewReader(br)
+		if err != nil {
+			return nil, err
+		}
+		return zr, nil
+	}
+	return br, nil
+}
+
 // serveArchive answers docker's copy-out (GET) and copy-in (PUT): a tar stream
 // in and out of the box's filesystem. It reuses the same path resolution as
 // "narwal cp", so a path can never leave the box.
@@ -334,8 +357,18 @@ func (s *apiServer) serveArchive(w http.ResponseWriter, r *http.Request, ref str
 			apiError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if err := tarIn(r.Body, full); err != nil {
-			apiError(w, http.StatusInternalServerError, err.Error())
+		// docker accepts a gzipped tar here, and a tool that builds its
+		// archive with a gzip writer (testcontainers does) sends one: without
+		// this the tar reader sees a gzip header and answers "unexpected EOF"
+		// (measured 08.12.2026).
+		body, err := apiMaybeGunzip(r.Body)
+		if err != nil {
+			apiError(w, http.StatusBadRequest, fmt.Sprintf("archive %s: %v", inside, err))
+			return
+		}
+		if err := tarIn(body, full); err != nil {
+			fmt.Fprintf(s.logFile(), "narwal api: archive %s (len %d, %v): %v\n", full, r.ContentLength, r.TransferEncoding, err)
+			apiError(w, http.StatusInternalServerError, fmt.Sprintf("archive %s: %v", inside, err))
 			return
 		}
 		w.WriteHeader(http.StatusOK)

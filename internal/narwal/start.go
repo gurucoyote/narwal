@@ -84,6 +84,25 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 		}
 	}
 
+	// A published port without a host port (docker's empty HostPort, narwal's
+	// "0:BOX") gets its number here, before anything listens: the port is
+	// recorded in spec.json, so "docker port" and inspect answer the number the
+	// forwarder really uses.
+	if hasSpec && hasRandomPort(spec.Ports) {
+		ports, err := resolveRandomPorts(spec.Ports)
+		if err != nil {
+			fmt.Fprintf(stderr, "narwal: %v\n", err)
+			cleanup()
+			return 1
+		}
+		spec.Ports = ports
+		if err := writeSpec(dir, spec); err != nil {
+			fmt.Fprintf(stderr, "narwal: %v\n", err)
+			cleanup()
+			return 1
+		}
+	}
+
 	// The re-exec has to name the entry point exactly as the running binary
 	// expects it. os.Args[0] is useless here: the multicall dispatcher rewrites it
 	// to the command name ("narwal") even though the file on disk is akmesh, and

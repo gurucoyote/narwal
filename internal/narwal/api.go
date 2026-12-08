@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -146,7 +147,7 @@ func (s *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveImageInspect(w, strings.TrimSuffix(strings.TrimPrefix(path, "/images/"), "/json"))
 	case path == "/containers/json":
 		all := truthy(r.URL.Query().Get("all"))
-		apiJSON(w, apiContainers(all, apiLabelFilters(r.URL.Query().Get("filters"))))
+		apiJSON(w, apiContainers(all, apiContainerFilters(r.URL.Query().Get("filters"))))
 	case path == "/containers/create" && r.Method == http.MethodPost:
 		s.serveCreate(w, r)
 	case path == "/events":
@@ -223,17 +224,60 @@ func truthy(v string) bool {
 	return v == "1" || v == "true" || v == "True"
 }
 
-// apiLabelFilters reads docker's filters parameter (a JSON map) and keeps the
-// label entries; other filters are left out rather than misread.
-func apiLabelFilters(raw string) []string {
+// apiContainerFilters reads docker's filters parameter. Two shapes exist in the
+// wild: an array of strings (what the CLI sends) and an object from value to
+// true (what an SDK sends, and what a tool like testcontainers relies on). Only
+// that second shape was read before, so every label filter was silently
+// ignored and the list answered with every box.
+type apiContainerFilter struct {
+	labels []string
+	names  []string
+}
+
+func apiContainerFilters(raw string) apiContainerFilter {
+	var out apiContainerFilter
 	if raw == "" {
-		return nil
+		return out
 	}
-	var m map[string][]string
+	var m map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return out
+	}
+	out.labels = apiFilterValues(m["label"])
+	out.names = apiFilterValues(m["name"])
+	return out
+}
+
+// apiFilterValues understands both shapes of one filter key.
+func apiFilterValues(raw json.RawMessage) []string {
+	if len(raw) == 0 {
 		return nil
 	}
-	return m["label"]
+	var arr []string
+	if err := json.Unmarshal(raw, &arr); err == nil {
+		return arr
+	}
+	var arrOfMaps []map[string]bool
+	if err := json.Unmarshal(raw, &arrOfMaps); err == nil {
+		var out []string
+		for _, one := range arrOfMaps {
+			for k := range one {
+				out = append(out, k)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		out := make([]string, 0, len(obj))
+		for k := range obj {
+			out = append(out, k)
+		}
+		sort.Strings(out)
+		return out
+	}
+	return nil
 }
 
 // apiJSONStatus is apiJSON with a status other than 200, for create's 201.
@@ -393,7 +437,17 @@ func (s *apiServer) serveImageInspect(w http.ResponseWriter, ref string) {
 		apiError(w, http.StatusNotFound, fmt.Sprintf("no such image: %s", ref))
 		return
 	}
-	apiJSON(w, doc)
+	// The CLI's own table shows a readable size, docker's API a number of
+	// bytes, and a tool that decodes it into an int refuses the string
+	// (measured 08.12.2026: testcontainers stopped with "cannot unmarshal
+	// string into Go struct field ImageInspect.Size of type int64").
+	b, _ := json.Marshal(doc)
+	var m map[string]any
+	json.Unmarshal(b, &m)
+	imgSize := dirSize(filepath.Join(imageDirResolved(r.key()), "rootfs"))
+	m["Size"] = imgSize
+	m["VirtualSize"] = imgSize
+	apiJSON(w, m)
 }
 
 // servePull streams the pull's progress as the JSON lines an SDK reads.
@@ -492,7 +546,7 @@ type apiContainer struct {
 
 // apiContainers is the list "docker ps" shows, with the labels an agent filters
 // on. A manager such as Testcontainers finds its boxes by them.
-func apiContainers(all bool, wantLabels []string) []apiContainer {
+func apiContainers(all bool, f apiContainerFilter) []apiContainer {
 	boxes, err := psEntries(all, time.Now())
 	if err != nil {
 		return []apiContainer{}
@@ -508,7 +562,7 @@ func apiContainers(all bool, wantLabels []string) []apiContainer {
 				labels[k] = v
 			}
 		}
-		if !apiLabelsMatch(labels, wantLabels) {
+		if !apiLabelsMatch(labels, f.labels) || !apiNameMatchesFilter(f.names, []string{b.Names}) {
 			continue
 		}
 		dir := boxDir(b.Names)
@@ -529,6 +583,23 @@ func apiContainers(all bool, wantLabels []string) []apiContainer {
 		})
 	}
 	return out
+}
+
+// apiNameMatchesFilter follows docker: a name filter matches a substring, with
+// or without the leading slash.
+func apiNameMatchesFilter(want []string, names []string) bool {
+	if len(want) == 0 {
+		return true
+	}
+	for _, w := range want {
+		w = strings.TrimPrefix(w, "/")
+		for _, n := range names {
+			if strings.Contains(strings.TrimPrefix(n, "/"), w) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func apiLabelsMatch(have map[string]string, want []string) bool {

@@ -74,7 +74,7 @@ func TestAPIContainersCarriesLabels(t *testing.T) {
 	seedBox(t, storeRoot(), "mine", map[string]string{"com.docker.compose.service": "web", "who": "agent"})
 	seedBox(t, storeRoot(), "other", map[string]string{"who": "human"})
 
-	all := apiContainers(true, nil)
+	all := apiContainers(true, apiContainerFilter{})
 	if len(all) != 2 {
 		t.Fatalf("want 2 containers, got %d: %+v", len(all), all)
 	}
@@ -97,14 +97,14 @@ func TestAPIContainersCarriesLabels(t *testing.T) {
 		t.Errorf("created = %d, want the state's unix time", mine.Created)
 	}
 
-	only := apiContainers(true, []string{"who=agent"})
+	only := apiContainers(true, apiContainerFilter{labels: []string{"who=agent"}})
 	if len(only) != 1 || only[0].Names[0] != "/mine" {
 		t.Errorf("label filter who=agent -> %+v", only)
 	}
-	if got := apiContainers(true, []string{"com.docker.compose.service"}); len(got) != 1 {
+	if got := apiContainers(true, apiContainerFilter{labels: []string{"com.docker.compose.service"}}); len(got) != 1 {
 		t.Errorf("a key-only filter must keep the box that has the key, got %d", len(got))
 	}
-	if got := apiContainers(true, []string{"who=nobody"}); len(got) != 0 {
+	if got := apiContainers(true, apiContainerFilter{labels: []string{"who=nobody"}}); len(got) != 0 {
 		t.Errorf("a filter that matches nothing returned %d entries", len(got))
 	}
 }

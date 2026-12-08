@@ -254,7 +254,10 @@ func apiPortsFromBindings(pb map[string][]apiPortBinding) ([]string, error) {
 		}
 		for _, bind := range pb[containerPort] {
 			if bind.HostPort == "" {
-				return nil, fmt.Errorf("PortBindings %q: a random host port is not built; name a HOST port", containerPort)
+				// docker's empty HostPort means "pick one"; the box records the
+				// number when it starts, and "docker port" reads it there.
+				out = append(out, "0:"+boxPort)
+				continue
 			}
 			if bind.HostIP != "" && bind.HostIP != "0.0.0.0" && bind.HostIP != "::" {
 				return nil, fmt.Errorf("PortBindings %q: binding a host address (%s) is not supported, only all interfaces", containerPort, bind.HostIP)

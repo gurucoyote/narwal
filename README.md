@@ -101,7 +101,14 @@ A box on the bridge is a box like the CLI's `--net boxnet`: `docker run -d -p
 8080:80` puts it on the network `narwal net-init` made and forwards the port, so
 the service answers on the host - and a second box reaches it at its address.
 Ports are tcp, `HOST:BOX`, no random host port and no bind to a single host
-address, because narwal's own `-p` is that too.
+address, because narwal's own `-p` is that too. Through the API an empty host
+port is docker's "pick one", and narwal records the number it picked.
+
+A tool that knows this API runs on it: testcontainers-go v0.34.0 starts a
+container, waits for its port, runs a command, copies a file in and out, reads
+the logs and terminates it - with `TESTCONTAINERS_RYUK_DISABLED=true`, because
+its reaper container cannot reach the socket from inside a box (measured
+08.12.2026, docs/measurements.md).
 
 Everything else is refused with docker's error shape and a reason naming what
 narwal serves, never answered half-filled: no `build`, no swarm, no volumes, no

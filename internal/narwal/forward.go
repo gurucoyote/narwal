@@ -109,6 +109,58 @@ func forwardLoop(f forwardArgs, stderr *os.File) int {
 	}
 }
 
+// hasRandomPort says whether any published port leaves the host port to the
+// daemon ("0:BOX"), which is what docker does with an empty HostPort.
+func hasRandomPort(ports []string) bool {
+	for _, p := range ports {
+		if _, host, _, _, err := splitPort(p); err == nil && host == "0" {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveRandomPorts fills in a free host port for every "0:BOX" entry. The
+// probe is the same one publishPorts uses: listen on the wildcard, keep the
+// number, close it, and the forwarder takes it a moment later.
+func resolveRandomPorts(ports []string) ([]string, error) {
+	out := make([]string, len(ports))
+	used := map[string]bool{}
+	for i, p := range ports {
+		_, hostPort, boxPort, proto, err := splitPort(p)
+		if err != nil {
+			return nil, err
+		}
+		if hostPort != "0" {
+			out[i] = p
+			used[hostPort] = true
+			continue
+		}
+		var chosen string
+		for attempt := 0; attempt < 20; attempt++ {
+			l, err := net.Listen("tcp", "0.0.0.0:0")
+			if err != nil {
+				return nil, fmt.Errorf("port for %s: %v", boxPort, err)
+			}
+			chosen = strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+			l.Close()
+			if !used[chosen] {
+				break
+			}
+			chosen = ""
+		}
+		if chosen == "" {
+			return nil, fmt.Errorf("no free host port for %s/tcp", boxPort)
+		}
+		used[chosen] = true
+		out[i] = chosen + ":" + boxPort
+		if proto != "tcp" {
+			return nil, fmt.Errorf("port %s: only tcp is supported", proto)
+		}
+	}
+	return out, nil
+}
+
 // publishPorts starts one forwarder per -p argument. The listen port is probed
 // in the caller so a busy port is an error in the run, not a silent child death.
 func publishPorts(dir, boxIP string, ports []string, pid int, stderr *os.File) error {
