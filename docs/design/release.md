@@ -57,6 +57,32 @@ die von akmesh, und sie kommt ueber dasselbe Flag:
 Ohne das Flag meldet `akmesh narwal version` den Arbeitsstand (`dev`) - ehrlich,
 aber nicht das, was ein Release-Binary sagen soll.
 
+## Signaturen
+
+Die Archive werden von `SHA256SUMS` begleitet, und `SHA256SUMS` trägt eine
+Signatur: `SHA256SUMS.sig`. Eine Prüfsumme schützt gegen einen kaputten
+Download, nicht gegen einen, der seine eigene Prüfsumme mitliefert - die
+Signatur schließt das.
+
+- Signiert wird mit OpenSSH (`ssh-keygen -Y sign -n narwal`), nicht mit
+  minisign: das minisign der Paketquellen (0.12) kann die Schlüssel von 2.x
+  nicht prüfen, OpenSSH liegt auf jedem Runner.
+- Der öffentliche Schlüssel steht in `docs/release-allowed-signers`, die
+  Identität ist `narwal-release`. Prüfen:
+
+      ssh-keygen -Y verify -f docs/release-allowed-signers \
+        -I narwal-release -n narwal -s SHA256SUMS.sig < SHA256SUMS
+
+- Der private Schlüssel liegt als Repository-Secret `NARWAL_SIGNING_KEY`
+  (gesetzt am 08.12.2026, zusätzlich als Kopie unter
+  `/root/.config/narwal/release_ed25519`). Er hat keine Passphrase, weil er nur
+  in der CI benutzt wird.
+- Fehlt das Secret, geht das Release ohne Signatur hinaus und der Workflow sagt
+  es als Warnung; es behauptet nie, signiert zu sein.
+- Wechsel: neuen Schlüssel erzeugen, `docs/release-allowed-signers` ersetzen,
+  Secret neu setzen. Ab dem nächsten Tag gilt nur der neue; alte Signaturen
+  prüfen dann nur noch mit dem alten Eintrag.
+
 ## Read before upgrading
 
 Wenn ein Release etwas anders macht als das davor, beginnt die Tag-Nachricht mit

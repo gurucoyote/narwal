@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -34,10 +35,17 @@ type execSpec struct {
 	UID    uint32   `json:"uid,omitempty"`
 	GID    uint32   `json:"gid,omitempty"`
 	Groups []uint32 `json:"groups,omitempty"`
-	// KeepID says the box maps the requested id onto the caller, so the caller
-	// already IS that id inside: no credential change, and nsenter without the
-	// user namespace is the right way in.
+	// KeepID says the box maps the requested id onto the caller, so the program
+	// lives one user namespace deeper than the box's init. The command then runs
+	// in a fresh namespace of its own, with the id mapped onto 0 - the same
+	// keepIDAttr the start uses, because nsenter cannot setuid to an id the
+	// outer mapping does not hold (measured 08.12.2026).
 	KeepID bool `json:"keep_id,omitempty"`
+	// Inside says the namespaces are already entered: narwal was re-executed by
+	// nsenter from inside the box and has nothing left to join.
+	Inside bool `json:"inside,omitempty"`
+	// Seccomp is the box's setting: "" means the deny list, "off" means none.
+	Seccomp string `json:"seccomp,omitempty"`
 }
 
 func runExec(args []string, stdin, stdout, stderr *os.File) int {
@@ -124,14 +132,23 @@ rest:
 		}
 	}
 
+	// Root inside a keep-id box is the box's own root: the outer namespace maps
+	// id 0 onto the caller, so no nesting is needed and `exec -u root` is the
+	// way to install a package. Any other id cannot be added later - the
+	// namespace maps exactly one.
+	keepID := spec.Userns == "keep-id" && os.Geteuid() != 0
+	if keepID && (ids.UID != spec.UID || ids.GID != spec.GID) {
+		if ids.isRoot() {
+			keepID = false
+		} else {
+			fmt.Fprintf(stderr, "narwal exec: a keep-id box maps one id (%d:%d), so -u cannot change it\n", spec.UID, spec.GID)
+			return 2
+		}
+	}
+
 	b, err := json.Marshal(execSpec{PID: st.PID, Argv: argv, Env: env, Cwd: cwd,
 		UID: ids.UID, GID: ids.GID, Groups: ids.Groups,
-		KeepID: spec.Userns == "keep-id" && os.Geteuid() != 0})
-	if spec.Userns == "keep-id" && os.Geteuid() != 0 && (ids.UID != spec.UID || ids.GID != spec.GID) {
-		// The namespace maps exactly one id; another one cannot be added later.
-		fmt.Fprintf(stderr, "narwal exec: a keep-id box maps one id (%d:%d), so -u cannot change it\n", spec.UID, spec.GID)
-		return 2
-	}
+		KeepID: keepID, Seccomp: spec.Seccomp})
 	if err != nil {
 		fmt.Fprintf(stderr, "narwal exec: %v\n", err)
 		return 1
@@ -182,7 +199,15 @@ func initExec(args []string, stderr *os.File) int {
 		fmt.Fprintln(stderr, "narwal: __exec needs a spec file")
 		return 2
 	}
-	b, err := os.ReadFile(args[0])
+	var b []byte
+	var err error
+	if args[0] == "-" {
+		// Handed over on a descriptor: inside the box the host's temp directory
+		// is not the box's, so a path would not resolve.
+		b, err = io.ReadAll(os.NewFile(specFd, "narwal-spec"))
+	} else {
+		b, err = os.ReadFile(args[0])
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "narwal: __exec: %v\n", err)
 		return 1
@@ -195,6 +220,13 @@ func initExec(args []string, stderr *os.File) int {
 	if len(spec.Argv) == 0 {
 		fmt.Fprintln(stderr, "narwal: __exec: empty command")
 		return 2
+	}
+
+	// Inside: nsenter has entered the box on our behalf, so there is nothing to
+	// join - only the program is left, and with keep-id it needs one user
+	// namespace more than the box's init.
+	if spec.Inside {
+		return runChild(spec, lookInBox(spec.Argv[0], envValue(spec.Env, "PATH")), stderr)
 	}
 
 	// A root box would inherit the caller's supplementary groups through
@@ -218,11 +250,6 @@ func initExec(args []string, stderr *os.File) int {
 	rootBox := spec.UID == 0 && spec.GID == 0
 	if nsenter, err := exec.LookPath("nsenter"); err == nil && (rootBox || spec.KeepID) {
 		joins := nsenterJoins(os.Geteuid())
-		if spec.KeepID && !rootBox {
-			// The program runs one user namespace deeper than this one, and
-			// that namespace answers only to the box's own root.
-			fmt.Fprintf(stderr, "narwal exec: keep-id box: the command runs as the box's root, not as uid %d\n", spec.UID)
-		}
 		// BusyBox nsenter chdir's BEFORE it joins the namespaces, so a plain
 		// -w/tmp lands on the HOST's /tmp - "." then points outside the box
 		// (measured 07.12.2026: the inode was the host's, the marker in the
@@ -234,12 +261,73 @@ func initExec(args []string, stderr *os.File) int {
 			cwd = "/"
 		}
 		boxCwd := boxCwdOf(spec.PID, cwd)
+		run := spec.Argv
+		if spec.KeepID && !rootBox {
+			// nsenter enters the box as its root, and from there narwal starts
+			// the program one user namespace deeper - that is the only way to
+			// reach an id the box's outer mapping does not hold (setuid there
+			// answers EINVAL, measured 08.12.2026). The binary and the spec
+			// travel on inherited descriptors: neither the host path of this
+			// executable nor a host temp file exists inside the box.
+			if err := passSelfAndSpec(spec); err != nil {
+				fmt.Fprintf(stderr, "narwal exec: %v\n", err)
+				return 1
+			}
+			run = append([]string{"/proc/self/fd/" + strconv.Itoa(selfFd)}, selfArgs("__exec", "-")...)
+		}
 		argv := append([]string{nsenter, "-t", strconv.Itoa(spec.PID)},
 			append(joins, "-w"+boxCwd, "--")...)
-		argv = append(argv, spec.Argv...)
+		argv = append(argv, run...)
 		return syscallExec(argv, spec.Env, stderr)
 	}
 	return fallbackExec(spec, stderr)
+}
+
+// selfFd carries this binary into the box, specFd the exec spec: inside the box
+// neither the host path of the executable nor the host's temp directory
+// resolves (measured 08.12.2026: /proc/self/exe inside the box is busybox's
+// applet lookup, the binary through an inherited descriptor is narwal).
+const (
+	selfFd = 9
+	specFd = 8
+)
+
+// passSelfAndSpec hands both to the process nsenter starts. os/exec and os.Open
+// mark their descriptors close-on-exec, so the flags are cleared by hand.
+func passSelfAndSpec(spec execSpec) error {
+	self, err := os.Open("/proc/self/exe")
+	if err != nil {
+		return err
+	}
+	defer self.Close()
+	if err := unix.Dup2(int(self.Fd()), selfFd); err != nil {
+		return fmt.Errorf("hand the binary to the box: %v", err)
+	}
+	if _, err := unix.FcntlInt(uintptr(selfFd), unix.F_SETFD, 0); err != nil {
+		return err
+	}
+	spec.Inside = true
+	b, err := json.Marshal(spec)
+	if err != nil {
+		return err
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if _, err := w.Write(b); err != nil {
+		w.Close()
+		return err
+	}
+	w.Close()
+	if err := unix.Dup2(int(r.Fd()), specFd); err != nil {
+		return fmt.Errorf("hand the spec to the box: %v", err)
+	}
+	if _, err := unix.FcntlInt(uintptr(specFd), unix.F_SETFD, 0); err != nil {
+		return err
+	}
+	return nil
 }
 
 // nsenterJoins is the flag list for entering a box. Root may join the user
@@ -311,27 +399,40 @@ func fallbackExec(spec execSpec, stderr *os.File) int {
 		}
 	}
 
-	cwd := spec.Cwd
-	if cwd == "" {
-		cwd = "/"
-	}
 	// The command has to be found in the box's PATH, not the host's, and
 	// exec.LookPath was measured to fail here even though /bin/true exists in
 	// the joined tree - so the lookup is done by hand against the box's PATH.
 	// nsenter does the same by exec'ing inside the box.
 	prog := lookInBox(spec.Argv[0], envValue(spec.Env, "PATH"))
+	return runChild(spec, prog, stderr)
+}
+
+// runChild starts the command as a child and waits for it. A child, because
+// setns(CLONE_NEWPID) applies to children only. With keep-id the child also gets
+// a user namespace of its own, in which the id it was told to run as is 0 - the
+// same keepIDAttr the start uses, and the reason `narwal exec` can hand a
+// keep-id box a user it can name (measured 08.12.2026).
+func runChild(spec execSpec, prog string, stderr *os.File) int {
+	cwd := spec.Cwd
+	if cwd == "" {
+		cwd = "/"
+	}
+	// The same deny list the box's init installed, for a command that never
+	// went through it.
+	if spec.Seccomp != "off" {
+		if err := installSeccomp(); err != nil {
+			fmt.Fprintf(stderr, "narwal exec: %v\n", err)
+			return 1
+		}
+	}
 	cmd := exec.Command(prog, spec.Argv[1:]...)
 	cmd.Dir = cwd
 	cmd.Env = spec.Env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if spec.KeepID {
-		// The command would have to enter the box's user namespace, and setns
-		// on CLONE_NEWUSER fails from a multi-threaded Go process; nsenter
-		// exists for exactly this and is checked before this path.
-		fmt.Fprintln(stderr, "narwal exec: a keep-id box can only be entered with nsenter installed")
-		return 1
-	}
-	if spec.UID != 0 || spec.GID != 0 {
+	switch {
+	case spec.KeepID && !(spec.UID == 0 && spec.GID == 0):
+		cmd.SysProcAttr = keepIDAttr(userIDs{UID: spec.UID, GID: spec.GID})
+	case spec.UID != 0 || spec.GID != 0:
 		// The child drops the ids itself; doing it with setuid here would also
 		// take the capability to wait for it, and the forward of signals.
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{

@@ -109,6 +109,10 @@ Flags of run:
                        groups and ids other than that one are not available).
                        keep-id is the default when the image's USER or -u names
                        an id other than 0; fail refuses such a box instead.
+  --seccomp deny|off   deny (default): the box may not load kernel modules,
+                       trace processes, mount, reboot, swap or change
+                       namespaces; those calls answer EPERM. off: no filter.
+                       A box that needs one of them takes off and says so.
   --rootfs DIR         run DIR as the root filesystem instead of an image
   --shell              start /bin/sh instead of the image's command
 

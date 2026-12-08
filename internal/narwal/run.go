@@ -52,6 +52,9 @@ type runSpec struct {
 	// the host user cannot map a second one: the requested id is mapped onto the
 	// caller instead of id 0. Then there is no root inside the box.
 	Userns string `json:"userns,omitempty"`
+	// Seccomp is "" for the deny list narwal installs (deniedSyscalls), "off" to
+	// leave the box with the kernel's own rules only.
+	Seccomp string `json:"seccomp,omitempty"`
 }
 
 // runRun parses "narwal run" and starts the box.
@@ -71,6 +74,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		network  = defaultNetName
 		userFlag string
 		userns   string
+		seccomp  string
 		image    string
 		cmdArgs  []string
 	)
@@ -90,6 +94,10 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		}
 		if v, ok := flagValue(args, &i, "--userns", ""); ok {
 			userns = v
+			continue
+		}
+		if v, ok := flagValue(args, &i, "--seccomp", ""); ok {
+			seccomp = v
 			continue
 		}
 		if v, ok := flagValue(args, &i, "--hostname", ""); ok {
@@ -184,6 +192,13 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 	if userns != "" && userns != "keep-id" && userns != "fail" {
 		fmt.Fprintf(stderr, "narwal run: --userns %q is not supported (keep-id, fail)\n", userns)
 		return 2
+	}
+	if seccomp != "" && seccomp != "deny" && seccomp != "off" {
+		fmt.Fprintf(stderr, "narwal run: --seccomp %q is not supported (deny, off)\n", seccomp)
+		return 2
+	}
+	if seccomp == "off" {
+		fmt.Fprintln(stderr, "narwal run: --seccomp=off: the box may load kernel modules, trace processes and change namespaces")
 	}
 	if userns == "keep-id" && os.Geteuid() == 0 {
 		// Say it instead of doing nothing quietly: as root every id is mapped
@@ -346,6 +361,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		Ports:    ports,
 		User:     user,
 		Userns:   userns,
+		Seccomp:  seccomp,
 	}
 	if err := writeSpec(dir, spec); err != nil {
 		fmt.Fprintf(stderr, "narwal run: %v\n", err)
@@ -520,6 +536,15 @@ func initBox(args []string, stderr *os.File) int {
 		fmt.Fprintf(stderr, "narwal: init: %v\n", err)
 		markExited(exitFile, 125)
 		return 125
+	}
+	// The filter goes on after the setup (mounts, pivot, the init's own file
+	// work) and before the program: everything the program starts inherits it.
+	if spec.Seccomp != "off" {
+		if err := installSeccomp(); err != nil {
+			fmt.Fprintf(stderr, "narwal: init: %v\n", err)
+			markExited(exitFile, 125)
+			return 125
+		}
 	}
 
 	// The ids were resolved against the image and mapped into the namespace by

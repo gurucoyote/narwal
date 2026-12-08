@@ -19,9 +19,16 @@ a working copy; the scheme and the build flag are in docs/design/release.md.
 
 A release is a tag: the [releases page](https://github.com/gurucoyote/narwal/releases)
 carries one archive per target - linux/amd64, linux/arm64, and windows/amd64
-with the WSL rootfs inside - plus SHA256SUMS. macOS is not published; nothing
-here has ever started a box on it. What each archive holds and what the CI
-checks before it publishes is in docs/design/release.md.
+with the WSL rootfs inside - plus SHA256SUMS and its signature SHA256SUMS.sig.
+Check both, the second against docs/release-allowed-signers:
+
+    sha256sum -c SHA256SUMS
+    ssh-keygen -Y verify -f docs/release-allowed-signers \
+      -I narwal-release -n narwal -s SHA256SUMS.sig < SHA256SUMS
+
+macOS is not published; nothing here has ever started a box on it. What each
+archive holds and what the CI checks before it publishes is in
+docs/design/release.md.
 
 ## Where the idea comes from
 
@@ -69,6 +76,11 @@ docs/design/narwal-compose-support.md.
   next `up`, not continuously
 - no cgroups: memory, CPU and pid limits are not applied, and the compose file
   says so instead of pretending
+- the seccomp deny list is short and belongs to narwal, not to Docker: kernel
+  module loading, ptrace, mount/umount/pivot_root, setns/unshare, reboot, swap,
+  bpf, perf_event_open, userfaultfd, acct and open_by_handle_at answer EPERM.
+  A program that needs one of them takes `--seccomp=off`, and then the box runs
+  with the kernel's rules only
 - no named volumes, no tmpfs, no devices or GPU, no `privileged`, no capability
   tuning, no more than one network per service, no swarm
 - no Windows boxes: the namespaces are Linux, on Windows they run inside a WSL
@@ -138,8 +150,8 @@ What it does not give you:
   program's own and stays writable (measured: with `-u 101`, /etc/passwd shows
   as 101:101 and /etc is writable). What keep-id changes is the id `id` prints
   and whom the files belong to, not how much the box itself may do.
-- `narwal exec` enters the box one level higher: it runs as the box's root
-  (id 0), not as the id the program runs with, and says so
+- `narwal exec` runs as the program's id, the way docker does it, and
+  `exec -u root` enters as the box's root for the package install that needs it
 
 No /etc/subuid, newuidmap or newgidmap is involved; unprivileged user namespaces
 have to be enabled on the host.

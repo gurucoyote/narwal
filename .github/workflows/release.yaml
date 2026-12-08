@@ -152,6 +152,32 @@ jobs:
           sha256sum ./*.tar.gz ./*.zip > SHA256SUMS
           cat SHA256SUMS
 
+      - name: sign the checksums
+        # A checksum protects against a broken download, not against one that
+        # brings its own checksum along. Signed with OpenSSH (every runner has
+        # it; minisign 2.x writes keys the apt version cannot verify), and
+        # checkable against the public key in docs/release-allowed-signers:
+        #   ssh-keygen -Y verify -f docs/release-allowed-signers \
+        #     -I narwal-release -n narwal -s SHA256SUMS.sig < SHA256SUMS
+        # Without the secret the release goes out unsigned and says so in the
+        # log - it never pretends to be signed.
+        env:
+          SIGNING_KEY: ${{ secrets.NARWAL_SIGNING_KEY }}
+        run: |
+          set -eu
+          cd dist
+          if [ -z "${SIGNING_KEY:-}" ]; then
+            echo "::warning::NARWAL_SIGNING_KEY is not set - this release is unsigned"
+            exit 0
+          fi
+          printf '%s\n' "$SIGNING_KEY" > "$RUNNER_TEMP/narwal-release"
+          chmod 600 "$RUNNER_TEMP/narwal-release"
+          ssh-keygen -Y sign -f "$RUNNER_TEMP/narwal-release" -n narwal SHA256SUMS
+          rm -f "$RUNNER_TEMP/narwal-release"
+          ssh-keygen -Y verify -f ../docs/release-allowed-signers \
+            -I narwal-release -n narwal -s SHA256SUMS.sig < SHA256SUMS
+          ls -l SHA256SUMS.sig
+
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -159,8 +185,10 @@ jobs:
           VERSION: ${{ inputs.version || github.ref_name }}
         run: |
           set -eu
+          extra=""
+          [ -f dist/SHA256SUMS.sig ] && extra="dist/SHA256SUMS.sig"
           gh release create "$VERSION" \
             --repo "$REPO" \
             --title "$VERSION" \
             --generate-notes \
-            dist/*.tar.gz dist/*.zip dist/SHA256SUMS
+            dist/*.tar.gz dist/*.zip dist/SHA256SUMS $extra

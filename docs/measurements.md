@@ -1221,3 +1221,37 @@ Gefunden über die Upgrade-Zeile von kern 0.62.0, dann bei narwal gemessen.
 - keep-id unverändert (`uid=1212`), sechs Pakete Tests grün,
   `GOOS=windows GOARCH=amd64 go build ./...` grün.
 - Zwei Tests in `env_test.go` halten fest, dass kein anderer Name durchkommt.
+
+## narwal: exec als Nutzer der Box, seccomp, signierte Prüfsummen (08.12.2026)
+
+Alle Proben als uid 1000, WSL2 Alpine, Kernel 6.18.
+
+- exec in eine keep-id-Box (`--userns=keep-id -u 1212`): `narwal exec kx id` ->
+  `uid=1212 gid=1212 groups=1212`, Exit 0 (vorher 0 mit Warnung). Schreiben:
+  `touch /d/von-exec-user` innen 1212:1212, außen 1000:1000.
+- `narwal exec -u root kx id` -> `uid=0(root)`, Exit 0; `-u 1212` ebenso 1212.
+  Grund: der äußere Namespace mappt 0 auf den Aufrufer, ein anderes id
+  (`-u 4321`) bleibt verweigert (Exit 2).
+- Normale Box (`alpine`): exec bleibt `uid=0(root)`, wie das Image es sagt.
+  Als root mit `-u 1000`: exec `uid=1000`.
+- Weg dorthin: nsenter tritt in die Box ein (als ihr Root), narwal kommt über
+  `/proc/self/fd/9` mit (sein Pfad existiert in der Box nicht:
+  `/proc/self/exe` dort aufzurufen ergab busybox' "applet not found"), die
+  Spezifikation reist auf `/proc/self/fd/8`, und das Programm startet eine
+  User-Namespace-Ebene tiefer (`keepIDAttr`). Direkt in den inneren Namespace
+  zu treten scheitert: `setns(): can't reassociate to namespace 'ipc:
+  Operation not permitted'`; `nsenter -S 1212` im äußeren: `setuid: Invalid
+  argument`.
+- seccomp (Voreinstellung an): `mount -t tmpfs none /mnt/x` in der Box ->
+  `mount: permission denied`; `unshare -U true` -> `Operation not permitted`;
+  alpine startet weiter (`echo laeuft`, `id`), `apk --version` läuft.
+  Mit `--seccomp=off` geht der Mount wieder durch; der Start sagt dabei
+  "the box may load kernel modules, trace processes and change namespaces".
+  `--seccomp=whatever` -> Exit 2 mit "deny, off".
+- Signatur: Schlüsselpaar mit `ssh-keygen -t ed25519 -N ''` erzeugt, öffentlicher
+  Schlüssel in `docs/release-allowed-signers` (Identität `narwal-release`),
+  privater als Repository-Secret `NARWAL_SIGNING_KEY` gesetzt
+  (`gh secret list` zeigt ihn). Probe lokal: `ssh-keygen -Y sign` und
+  `ssh-keygen -Y verify` -> "Good narwal signature". minisign wurde verworfen:
+  die lokal erzeugten 2.0-Schlüssel kann das minisign 0.12 der Paketquellen
+  nicht prüfen.
