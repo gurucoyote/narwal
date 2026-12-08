@@ -112,9 +112,9 @@ func (s *apiServer) serveCreate(w http.ResponseWriter, r *http.Request) {
 	if user == "" {
 		user = cfg.Config.User
 	}
-	host := body.Hostname
-	if host == "" {
-		host = name
+	host := boxHostname(body.Hostname)
+	if body.Hostname == "" {
+		host = boxHostname(name)
 	}
 	mounts := make([]mountSpec, 0, len(body.HostConfig.Binds))
 	for _, b := range body.HostConfig.Binds {
