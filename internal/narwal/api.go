@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gurucoyote/narwal/internal/version"
@@ -111,6 +112,11 @@ func apiSocketPath(listen string) (string, error) {
 
 type apiServer struct {
 	stderr *os.File
+
+	// exec sessions live as long as the server, like docker's: a tool starts
+	// one and asks for its exit code afterwards.
+	mu    sync.Mutex
+	execs map[string]*apiExecSession
 }
 
 func (s *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -145,6 +151,16 @@ func (s *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveCreate(w, r)
 	case path == "/events":
 		s.serveEvents(w, r)
+	case strings.HasPrefix(path, "/exec/"):
+		rest := strings.TrimPrefix(path, "/exec/")
+		switch {
+		case strings.HasSuffix(rest, "/start"):
+			s.serveExecStart(w, r, strings.TrimSuffix(rest, "/start"))
+		case strings.HasSuffix(rest, "/json"):
+			s.serveExecInspect(w, r, strings.TrimSuffix(rest, "/json"))
+		default:
+			apiNotServed(w, path)
+		}
 	case strings.HasPrefix(path, "/containers/"):
 		rest := strings.TrimPrefix(path, "/containers/")
 		switch {
@@ -160,6 +176,12 @@ func (s *apiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.serveKill(w, r, strings.TrimSuffix(rest, "/kill"))
 		case strings.HasSuffix(rest, "/stop"):
 			s.serveStop(w, r, strings.TrimSuffix(rest, "/stop"))
+		case strings.HasSuffix(rest, "/exec"):
+			s.serveExecCreate(w, r, strings.TrimSuffix(rest, "/exec"))
+		case strings.HasSuffix(rest, "/attach"):
+			s.serveAttach(w, r, strings.TrimSuffix(rest, "/attach"))
+		case strings.HasSuffix(rest, "/archive"):
+			s.serveArchive(w, r, strings.TrimSuffix(rest, "/archive"))
 		case r.Method == http.MethodDelete:
 			s.serveRemove(w, r, rest)
 		default:
@@ -681,6 +703,39 @@ func (s *apiServer) serveLogs(w http.ResponseWriter, r *http.Request, ref string
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
+}
+
+// apiHijack takes the connection over and answers docker's upgrade handshake:
+// from here on the bytes are the stream, not HTTP.
+func apiHijack(w http.ResponseWriter) (net.Conn, *bufio.ReadWriter, error) {
+	h, ok := w.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("the connection cannot be handed over")
+	}
+	conn, brw, err := h.Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	_, err = fmt.Fprint(conn, "HTTP/1.1 101 UPGRADED\r\n"+
+		"Content-Type: application/vnd.docker.raw-stream\r\n"+
+		"Connection: Upgrade\r\n"+
+		"Upgrade: tcp\r\n\r\n")
+	if err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	return conn, brw, nil
+}
+
+func apiWriteFrameErr(w io.Writer, payload []byte) error {
+	var hdr [8]byte
+	hdr[0] = 1 // stdout
+	binary.BigEndian.PutUint32(hdr[4:], uint32(len(payload)))
+	if _, err := w.Write(hdr[:]); err != nil {
+		return err
+	}
+	_, err := w.Write(payload)
+	return err
 }
 
 func apiWriteFrame(w io.Writer, payload []byte) {

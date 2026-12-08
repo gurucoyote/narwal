@@ -99,15 +99,25 @@ rest:
 		return 2
 	}
 
+	code, err := execInBox(name, argv, envs, userFlag, "", stdin, stdout, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "narwal exec: %v\n", err)
+	}
+	return code
+}
+
+// execInBox runs argv inside a running box and answers its exit code. The
+// streams are io.Reader and io.Writer, not files, so the API can hand it a
+// socket instead of a terminal; the command line and the API share this one
+// implementation.
+func execInBox(name string, argv, envs []string, userFlag, workdir string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	dir := boxDir(name)
 	st, err := readBoxState(dir)
 	if err != nil {
-		fmt.Fprintf(stderr, "narwal exec: no such box %q\n", name)
-		return 1
+		return 1, fmt.Errorf("no such box %q", name)
 	}
 	if _, done := readExitCode(dir); done || !boxAlive(st.PID) {
-		fmt.Fprintf(stderr, "narwal exec: %s is not running\n", name)
-		return 1
+		return 1, fmt.Errorf("%s is not running", name)
 	}
 
 	spec, _ := readSpecOf(dir)
@@ -116,7 +126,10 @@ rest:
 	if len(env) == 0 {
 		env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
 	}
-	cwd := spec.Cwd
+	cwd := workdir
+	if cwd == "" {
+		cwd = spec.Cwd
+	}
 	if cwd == "" {
 		cwd = "/"
 	}
@@ -127,8 +140,7 @@ rest:
 	if userFlag != "" {
 		ids, err = resolveUser(spec.Rootfs, userFlag)
 		if err != nil {
-			fmt.Fprintf(stderr, "narwal exec: %v\n", err)
-			return 125
+			return 125, err
 		}
 	}
 
@@ -141,8 +153,7 @@ rest:
 		if ids.isRoot() {
 			keepID = false
 		} else {
-			fmt.Fprintf(stderr, "narwal exec: a keep-id box maps one id (%d:%d), so -u cannot change it\n", spec.UID, spec.GID)
-			return 2
+			return 2, fmt.Errorf("a keep-id box maps one id (%d:%d), so -u cannot change it", spec.UID, spec.GID)
 		}
 	}
 
@@ -150,18 +161,15 @@ rest:
 		UID: ids.UID, GID: ids.GID, Groups: ids.Groups,
 		KeepID: keepID, Seccomp: spec.Seccomp})
 	if err != nil {
-		fmt.Fprintf(stderr, "narwal exec: %v\n", err)
-		return 1
+		return 1, err
 	}
 	f, err := os.CreateTemp("", "narwal-exec-*.json")
 	if err != nil {
-		fmt.Fprintf(stderr, "narwal exec: %v\n", err)
-		return 1
+		return 1, err
 	}
 	defer os.Remove(f.Name())
 	if _, err := f.Write(b); err != nil {
-		fmt.Fprintf(stderr, "narwal exec: %v\n", err)
-		return 1
+		return 1, err
 	}
 	f.Close()
 
@@ -171,9 +179,9 @@ rest:
 	cmd.Env = initEnv()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	if err := cmd.Run(); err != nil {
-		return exitCode(err)
+		return exitCode(err), nil
 	}
-	return 0
+	return 0, nil
 }
 
 // initExec is the child side: put the command into the box, then run it.

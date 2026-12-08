@@ -186,8 +186,12 @@ func apiRefuseCreate(b apiCreateBody) string {
 		return fmt.Sprintf("narwal boxes always get their own ipc namespace, so IpcMode %q is refused", b.HostConfig.IpcMode)
 	case len(b.HostConfig.CapAdd) > 0:
 		return "narwal does not tune capabilities: CapAdd is refused, not half applied"
-	case b.HostConfig.NetworkMode != "" && b.HostConfig.NetworkMode != "none":
-		return fmt.Sprintf("narwal api serves boxes on the none network only so far; NetworkMode %q is not built yet (docs/design/docker-api.md)", b.HostConfig.NetworkMode)
+	case b.HostConfig.NetworkMode != "" && b.HostConfig.NetworkMode != "none" && b.HostConfig.NetworkMode != "default":
+		// "default" is docker's way of saying "whatever this daemon does", and
+		// what narwal does is no network. Anything that names a network is
+		// refused, because giving a box no network while the tool believes it
+		// asked for one is the silent lie this API avoids.
+		return fmt.Sprintf("narwal api creates boxes without a network; NetworkMode %q is not built yet (docs/design/docker-api.md)", b.HostConfig.NetworkMode)
 	case b.HostConfig.RestartPolicy.Name != "" && b.HostConfig.RestartPolicy.Name != "no":
 		return fmt.Sprintf("narwal restarts a box at start, not continuously, so RestartPolicy %q is refused", b.HostConfig.RestartPolicy.Name)
 	}
@@ -296,9 +300,20 @@ func (s *apiServer) serveWait(w http.ResponseWriter, r *http.Request, ref string
 		apiError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	// The headers go out at once and the body only when the box ends: a docker
+	// client blocks in Do() until it sees them, so a handler that waits first
+	// makes "docker run" hang before it ever sends the start (measured
+	// 08.12.2026 with the real CLI: it stopped between create and start).
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	if flusher != nil {
+		flusher.Flush()
+	}
+	enc := json.NewEncoder(w)
 	for {
 		if code, done := apiExitCode(dir); done {
-			apiJSON(w, map[string]any{"StatusCode": code, "Error": nil})
+			enc.Encode(map[string]any{"StatusCode": code, "Error": nil})
 			return
 		}
 		select {

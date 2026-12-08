@@ -1327,3 +1327,42 @@ Dieselbe Aufstellung wie oben (uid 1000, Store /tmp/nb2/store, Socket unter
 
 Nicht gebaut: exec, archive, attach (Schritt 3), und Ports/Netz über die API -
 `NetworkMode` ungleich `none` wird mit Grund abgelehnt.
+
+## narwal api: exec, attach, archive, und das docker-CLI selbst (08.12.2026)
+
+Erst die Go-SDK v26.1.4 (uid 1000, Store /tmp/nb2/store, Socket
+/tmp/nb2/docker.sock), Programm `cmd/ex`:
+
+- `ContainerExecCreate`/`ContainerExecAttach` mit `sh -c "echo aus-dem-exec; exit 5"`
+  -> Ausgabe `"aus-dem-exec\n"`, `ContainerExecInspect` ExitCode **5**.
+- `exec cat` mit `AttachStdin`: `hallo aus stdin` kam im Programm an.
+- `CopyToContainer` (tar mit x.txt nach /tmp) -> `cat /tmp/x.txt` gibt
+  `von draussen`; `CopyFromContainer` liefert denselben Inhalt, Mode 644, und
+  den Stat-Kopf mit dem Namen x.txt.
+- `ContainerAttach` -> `startzeile`, also der Logstrom im Rahmenformat.
+
+Dann das statische docker-CLI 27.3.1 (`download.docker.com`, linux/x86_64) mit
+`DOCKER_HOST=unix:///tmp/nb2/docker.sock`:
+
+- `docker run --rm alpine sh -c 'echo vorne; exit 4'` -> Ausgabe `vorne`,
+  Exit-Code **4**.
+- `docker run -d`, `docker ps`, `docker logs`, `docker exec` (Exit 9),
+  `docker cp` hinein und heraus, `docker kill` (danach `docker wait` -> **137**),
+  `docker rm` - alle grün.
+
+Drei Fehler, die erst der echte Client zeigte:
+
+1. `/wait` schickte die Kopfzeilen erst mit dem Body. Der Client blockiert in
+   `Do()` bis dahin, also hing `docker run` zwischen create und start. Jetzt
+   gehen die Kopfzeilen sofort raus, der Body beim Ende.
+2. `/attach` verweigerte eine Box im Zustand "created" mit 409. Die CLI hängt
+   sich aber *vor* dem Start an. Jetzt wird erst umgeschaltet (101) und dann auf
+   den Start gewartet.
+3. `docker run` schickt `NetworkMode: "default"`. Die Annahme, nur `""` und
+   `"none"` seien harmlos, war falsch: `default` heißt "was dieser Daemon tut",
+   und das ist bei narwal kein Netz. `default` wird angenommen, `bridge` und
+   alles andere weiter mit Grund abgelehnt.
+
+Nicht gebaut (eigener Ticket-Vorschlag): Netz und Ports über die API
+(`NetworkMode: bridge`, `PortBindings`), weil eine Box dafür eine Adresse,
+einen veth und veröffentlichte Ports braucht.

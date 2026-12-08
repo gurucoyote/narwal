@@ -52,6 +52,28 @@ dann SIGKILL nach `t`), `DELETE` (409 ohne force bei laufender Box) und
 `/events` (create/start/die/destroy). Boxen in diesem Zustand führt `narwal ps`
 als "Created", bis sie laufen.
 
+Schritt 3 ist gebaut (`api_exec.go`): `exec` (create/start mit gehijackter
+Verbindung, Exit-Code über `/exec/{id}/json`, stdin kommt an), `attach`
+(Logstrom im Rahmenformat, stdin wird mit Grund abgelehnt) und `archive`
+(tar hinein und heraus, mit dem Stat-Kopf, den die SDK liest; der Pfad kann die
+Box nicht verlassen). Gemessen mit der Go-SDK und mit dem docker-CLI 27.3.1 aus
+dem statischen Tarball: `docker run`, `run -d`, `ps`, `logs`, `exec`, `cp`,
+`kill`, `wait`, `rm` laufen gegen den Socket, Exit-Codes kommen an (4 aus dem
+Programm, 9 aus exec, 137 nach kill).
+
+Zwei Messungen haben die Form bestimmt, nicht die Vermutung:
+
+- `/wait` muss die Kopfzeilen **sofort** schreiben und den Body erst beim Ende:
+  der docker-Client blockiert in `Do()`, bis er sie sieht. Vorher blieb ein
+  `docker run` zwischen `create` und `start` stehen.
+- `/attach` muss die Verbindung **vor** dem Warten auf den Start übernehmen:
+  die CLI hängt sich an, bevor sie startet. Ein Handler, der erst auf den Start
+  wartet und dann umschaltet, verklemmt beide.
+
+Dazu eine Grenze, die aus narwal folgt: `NetworkMode` außer `none` und
+`default` wird beim `create` mit Grund abgelehnt - eine Box ohne Netz, während
+das Werkzeug eines erwartet, wäre die stille Lüge, die diese API vermeidet.
+
 Zwei Grenzen, die bleiben: Logs sind reine stdout-Rahmen, weil eine Box beide
 Ströme in eine Datei schreibt; und der Socket hat 0600, weil es keine
 Authentifizierung gibt. Dazu eine, die aus narwal folgt: wird eine Box während

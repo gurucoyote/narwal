@@ -82,21 +82,29 @@ not a service, so the socket exists while it runs and nothing else:
 
 Served: `/_ping`, `/version`, `/info`, `/images/json`, `/images/create`,
 `/images/{name}/json`, `/containers/json`, `/containers/create`,
-`/containers/{id}/json|start|wait|kill|stop|logs`, `DELETE /containers/{id}`
-and `/events` - the handshake, the images, and a box's whole life from created
-to removed, including its exit code. Working with the official Go SDK is
+`/containers/{id}/json|start|wait|kill|stop|logs|attach|archive|exec`,
+`/exec/{id}/start|json`, `DELETE /containers/{id}` and `/events` - the
+handshake, the images, and a box's whole life from created to removed,
+including its exit code, the files an archive carries in and out, and commands
+run inside it. Working with the official Go SDK is
 measured, not assumed: `Ping`, `ServerVersion`, `ImageList`, `ImagePull`,
 `ContainerCreate`, `ContainerStart`, `ContainerWait` (exit code), `ContainerLogs`,
-`ContainerList`, `ContainerInspect`, `ContainerStop` and `ContainerRemove` all
-answer (docs/measurements.md).
+`ContainerList`, `ContainerInspect`, `ContainerStop`, `ContainerRemove`,
+`ContainerExec`, `CopyToContainer`/`CopyFromContainer` and `ContainerAttach`
+all answer - and so does the docker CLI itself: `docker run`, `run -d`, `ps`,
+`logs`, `exec`, `cp`, `kill`, `wait` and `rm` were measured against
+`DOCKER_HOST=unix://...` (docs/measurements.md).
 
 Everything else is refused with docker's error shape and a reason naming what
 narwal serves, never answered half-filled: no `build`, no swarm, no volumes, no
-networks, no exec yet (docs/design/docker-api.md). A create that asks for a
-memory limit, a TTY, a device or a privileged box is refused the same way,
-because a field narwal would ignore is a lie about the box.
-Two limits worth knowing: the log stream is stdout-only frames, because a box
-writes both streams into one file, and the API never opens a port.
+network endpoints, and no port publishing yet (docs/design/docker-api.md). A
+create that asks for a memory limit, a TTY, a device or a privileged box is
+refused the same way, because a field narwal would ignore is a lie about the
+box.
+Three limits worth knowing: the log stream is stdout-only frames, because a box
+writes both streams into one file; a box has no stdin to attach, so `attach`
+with stdin is refused by name instead of swallowing input; and the API never
+opens a port.
 
 Boxes carry labels, the way docker tools find and clean up what they made:
 `run -l KEY=VALUE`, `labels:` in a compose service, and `ps --filter
