@@ -87,11 +87,13 @@ the tests and builds pass, the tickets are filed and the tree is clean.
 5. **Verify** - `git status` ends clean, nothing left uncommitted
 6. **Hand off** - Provide context for the next session
 
-**The push is a separate step, taken on his word.** Commits land locally as the
-work goes and stay local; a push happens when Martin says so in that session,
-which he does once a larger step of the work is finished. The wait is the point:
-a push starts CI, so CI checks one whole section instead of every commit. Until
-then the hand-off names the unpushed commits as such. When he asks for it:
+**A push needs the push word.** Commits land locally as the work goes and stay
+there. Origin moves only when Martin's message names pushing - "push", "push
+das", "nach origin", "hochladen". His "go ahead", "weiter" or "mach weiter"
+approve the work and start the next step; the commits stay local. The wait is
+the point: a push starts CI, so CI checks one whole section instead of every
+commit. Until the push word comes, the hand-off names the unpushed commits as
+such. When it comes:
 
 ```bash
 git pull --rebase
