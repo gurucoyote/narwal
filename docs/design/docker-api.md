@@ -49,7 +49,7 @@ Schritt 2 ist ebenfalls gebaut (`api_lifecycle.go`) und gemessen: `create`
 Privileged, fremde NetworkModes und Restart-Policies), `start` (304 wenn er
 schon läuft), `wait` (Exit-Code), `kill` (Signal per Query), `stop` (SIGTERM,
 dann SIGKILL nach `t`), `DELETE` (409 ohne force bei laufender Box) und
-`/events` (create/start/die/destroy). Boxen in diesem Zustand führt `narwal ps`
+`/events` (create/start/die/destroy, dazu `health_status: <status>` beim Umschlag des Healthchecks; `?filters=` liest event, type und container und vergleicht beim event-Filter den Action-Namen, so dass `event=health_status` auch `health_status: healthy` trifft). Boxen in diesem Zustand führt `narwal ps`
 als "Created", bis sie laufen.
 
 Schritt 3 ist gebaut (`api_exec.go`): `exec` (create/start mit gehijackter
@@ -134,7 +134,7 @@ Aus den SDKs bekannt, in dieser Reihenfolge des Nutzens:
 | `GET /containers/{id}/logs` | Log-Datei, im Docker-Rahmenformat |
 | `GET /containers/json`, `GET /containers/{id}/json` | `ps` / `inspect` |
 | `POST /containers/{id}/kill`, `/stop`, `DELETE /containers/{id}` | Signal, `stop`, `rm` |
-| `GET /events` | create/start/die/destroy aus dem Box-Verzeichnis |
+| `GET /events` | create/start/die/destroy/health_status aus dem Box-Verzeichnis, `?filters=` fuer event, type und container |
 
 Schritt 2, weil Werkzeuge wie Testcontainers es brauchen:
 

@@ -545,7 +545,14 @@ func (s *apiServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 			started[id] = true
 		}
 	}
+	// The first health verdict of a box that already exists is not replayed;
+	// the stream answers for changes from now on, like it does for phases.
+	seenHealth := apiHealths()
+	filters := apiEventFilters(r.URL.Query().Get("filters"))
 	emit := func(action string, id, name, image string) bool {
+		if !filters.allow(action, "container", id, name) {
+			return true
+		}
 		ev := map[string]any{
 			"Type":   "container",
 			"Action": action,
@@ -595,6 +602,24 @@ func (s *apiServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			seen[id] = phase
 		}
+		// Health is a second reading of the same directories: docker's stream
+		// sends "health_status: <status>" whenever the verdict flips, and an
+		// agent waiting on it needs nothing but this line.
+		healths := apiHealths()
+		for id, now := range healthFlips(seenHealth, healths) {
+			name, image := apiBoxNames(id)
+			if !emit("health_status: "+now, id, name, image) {
+				return
+			}
+		}
+		for id := range seenHealth {
+			if _, still := healths[id]; !still {
+				delete(seenHealth, id)
+			}
+		}
+		for id, now := range healths {
+			seenHealth[id] = now
+		}
 		for id := range seen {
 			if _, still := phases[id]; !still {
 				name, image := apiBoxNames(id)
@@ -603,6 +628,7 @@ func (s *apiServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 				}
 				delete(seen, id)
 				delete(started, id)
+				delete(seenHealth, id)
 			}
 		}
 		if flusher != nil {
@@ -638,6 +664,106 @@ func apiPhases() map[string]string {
 		out[boxID(st)] = boxPhase(dir, st)
 	}
 	return out
+}
+
+// healthFlips names the boxes whose verdict changed since the last poll. A box
+// that appears with a verdict already (started between two polls) counts as a
+// change too - docker's stream carries the first verdict as well, and an agent
+// that waits for "unhealthy" must not miss a box that starts out unhealthy.
+// A file that disappears is not a flip: there is nothing to report.
+func healthFlips(prev, cur map[string]string) map[string]string {
+	out := map[string]string{}
+	for id, now := range cur {
+		before, had := prev[id]
+		if !had || before != now {
+			out[id] = now
+		}
+	}
+	return out
+}
+
+// apiHealths maps every box id to the health verdict its own init wrote. A box
+// without the file is absent, not "none": the stream must stay silent for it.
+func apiHealths() map[string]string {
+	out := map[string]string{}
+	entries, err := os.ReadDir(boxesDir())
+	if err != nil {
+		return out
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(boxesDir(), e.Name())
+		st, err := readBoxState(dir)
+		if err != nil {
+			continue
+		}
+		if st.Name == "" {
+			st.Name = e.Name()
+		}
+		if r, err := readHealth(dir); err == nil && r != nil {
+			out[boxID(st)] = r.Status
+		}
+	}
+	return out
+}
+
+// apiEventFilter is docker's ?filters= for the event stream. Until now the
+// stream ignored it, so "docker events --filter event=health_status" would have
+// printed everything; the three keys an agent actually sends are read here.
+type apiEventFilter struct {
+	events     []string
+	types      []string
+	containers []string
+}
+
+func apiEventFilters(raw string) apiEventFilter {
+	var out apiEventFilter
+	if raw == "" {
+		return out
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return out
+	}
+	out.events = apiFilterValues(m["event"])
+	out.types = apiFilterValues(m["type"])
+	out.containers = apiFilterValues(m["container"])
+	return out
+}
+
+// allow compares the action's name, so "health_status" matches
+// "health_status: healthy" the way docker's filter does.
+func (f apiEventFilter) allow(action, typ, id, name string) bool {
+	if len(f.types) > 0 && !contains(f.types, typ) {
+		return false
+	}
+	if len(f.events) > 0 {
+		ok := false
+		for _, w := range f.events {
+			if action == w || strings.HasPrefix(action, w+":") {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	if len(f.containers) > 0 {
+		ok := false
+		for _, w := range f.containers {
+			if w == name || strings.TrimPrefix(w, "/") == name || strings.HasPrefix(id, strings.TrimPrefix(w, "/")) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // apiBoxNames answers the name and image belonging to a box id, for an event

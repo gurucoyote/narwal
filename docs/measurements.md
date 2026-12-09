@@ -1579,3 +1579,21 @@ Ueber den Socket (`GET /containers/json?filters=...`):
     {"health":["none"],"status":["running"]}        -> 2 Boxen (die debian-Boxen ohne Check)
 
 `health=none` trifft nur Boxen ohne Datei; Werte, die narwal nie erzeugt (paused, restarting, dead), sind erlaubt und liefern nichts.
+
+## health_status im Event-Strom (09.12.2026)
+
+    $ narwal api --listen unix:///tmp/narwal.sock &
+    $ curl -sN --unix-socket /tmp/narwal.sock 'http://x/events?filters=%7B%22event%22%3A%5B%22health_status%22%5D%7D'
+    $ narwal run -d --name hev --health-cmd "test -f /bereit" \
+        --health-interval 300ms --health-retries 1 alpine:3.20 sleep 60
+    $ narwal exec hev /bin/touch /bereit        (nach 1,2 s)
+    $ narwal exec hev /bin/rm /bereit
+
+Der Strom liefert, in dieser Reihenfolge:
+
+    health_status: starting   | hev
+    health_status: unhealthy  | hev
+    health_status: healthy    | hev
+    health_status: unhealthy  | hev
+
+Mit Filter erscheinen nur diese Zeilen (kein create/start dazwischen), ohne Filter kommen create und start vorweg. Beim Verbinden wird der Stand bestehender Boxen nicht nachgereicht - erst der naechste Wechsel; eine zwischen zwei Polls gestartete Box meldet ihren ersten Stand. Eine Box ohne health.json erzeugt keine health_status-Zeile (Test healthFlips).
