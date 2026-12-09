@@ -54,15 +54,13 @@ func runPS(args []string, stdout, stderr *os.File) int {
 		reconcileAllNets()
 	}
 	all, jsonOut := false, false
-	var wantLabels []string
+	var filter psFilter
 	for i := 0; i < len(args); i++ {
 		if v, ok := flagValue(args, &i, "--filter", "-f"); ok {
-			v = strings.TrimPrefix(v, "label=")
-			if v == "" || strings.HasPrefix(v, "=") && len(v) == 1 {
-				fmt.Fprintln(stderr, "narwal ps: --filter takes label=KEY or label=KEY=VALUE")
+			if err := filter.add(v); err != nil {
+				fmt.Fprintln(stderr, "narwal ps: "+err.Error())
 				return 2
 			}
-			wantLabels = append(wantLabels, v)
 			continue
 		}
 		switch a := args[i]; {
@@ -83,10 +81,10 @@ func runPS(args []string, stdout, stderr *os.File) int {
 		fmt.Fprintf(stderr, "narwal ps: %v\n", err)
 		return 1
 	}
-	if len(wantLabels) > 0 {
+	if !filter.empty() {
 		var kept []psEntry
 		for _, e := range entries {
-			if labelsMatch(e.Labels, wantLabels) {
+			if filter.match(e) {
 				kept = append(kept, e)
 			}
 		}
@@ -109,6 +107,93 @@ func runPS(args []string, stdout, stderr *os.File) int {
 			shortOf(e.ID), e.Image, cmd, e.RunningFor, e.Status, e.Ports, e.Names)
 	}
 	return intErr(w.Flush())
+}
+
+// psFilter is what "--filter" collects. Docker's ps filter is "key=value"; a
+// bare word keeps meaning what it did before (a label key), and every key this
+// command does not know is refused instead of being read as a label - that was
+// the silent wrong answer of 09.12.2026: "--filter health=unhealthy" looked for
+// a label of that name and answered an empty list with rc=0.
+type psFilter struct {
+	labels []string
+	health []string
+	status []string
+}
+
+// The values docker's ps accepts for status. narwal only ever produces created,
+// running and exited; the others are legal to ask for and simply match nothing.
+var psStatusValues = map[string]bool{
+	"created": true, "running": true, "paused": true,
+	"restarting": true, "exited": true, "dead": true,
+}
+
+// psHealthValues comes from the healthcheck itself; "none" is a box without one.
+var psHealthValues = map[string]bool{
+	"healthy": true, "unhealthy": true, "starting": true, "none": true,
+}
+
+func (f *psFilter) add(v string) error {
+	if v == "" {
+		return fmt.Errorf("--filter takes KEY=VALUE (label=, health=, status=)")
+	}
+	key, val, hasValue := strings.Cut(v, "=")
+	if !hasValue {
+		f.labels = append(f.labels, key)
+		return nil
+	}
+	switch key {
+	case "label":
+		if val == "" {
+			return fmt.Errorf("--filter label= takes a KEY or KEY=VALUE")
+		}
+		f.labels = append(f.labels, val)
+	case "health":
+		if !psHealthValues[val] {
+			return fmt.Errorf("--filter health= wants healthy, unhealthy, starting or none, not %q", val)
+		}
+		f.health = append(f.health, val)
+	case "status":
+		if !psStatusValues[val] {
+			return fmt.Errorf("--filter status= wants created, running, paused, restarting, exited or dead, not %q", val)
+		}
+		f.status = append(f.status, val)
+	default:
+		return fmt.Errorf("--filter %q is not supported; narwal ps knows label=, health= and status=", key)
+	}
+	return nil
+}
+
+func (f psFilter) empty() bool {
+	return len(f.labels) == 0 && len(f.health) == 0 && len(f.status) == 0
+}
+
+// match ANDs the keys and ORs the values of one key, as docker does.
+func (f psFilter) match(e psEntry) bool {
+	if len(f.labels) > 0 && !labelsMatch(e.Labels, f.labels) {
+		return false
+	}
+	if len(f.status) > 0 && !contains(f.status, e.State) {
+		return false
+	}
+	if len(f.health) > 0 {
+		health := "none"
+		if e.Health != nil {
+			health = e.Health.Status
+		}
+		if !contains(f.health, health) {
+			return false
+		}
+	}
+	return true
+}
+
+func contains(want []string, have string) bool {
+	for _, w := range want {
+		if w == have {
+			return true
+		}
+	}
+	return false
 }
 
 // labelsMatch answers docker's label filter: "k" asks for the key, "k=v" for

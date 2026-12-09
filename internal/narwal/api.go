@@ -232,6 +232,8 @@ func truthy(v string) bool {
 type apiContainerFilter struct {
 	labels []string
 	names  []string
+	health []string
+	status []string
 }
 
 func apiContainerFilters(raw string) apiContainerFilter {
@@ -245,6 +247,10 @@ func apiContainerFilters(raw string) apiContainerFilter {
 	}
 	out.labels = apiFilterValues(m["label"])
 	out.names = apiFilterValues(m["name"])
+	// health and status are part of docker's container-list filter; an agent
+	// that asks for "unhealthy" must not get the whole list back.
+	out.health = apiFilterValues(m["health"])
+	out.status = apiFilterValues(m["status"])
 	return out
 }
 
@@ -564,6 +570,18 @@ func apiContainers(all bool, f apiContainerFilter) []apiContainer {
 		}
 		if !apiLabelsMatch(labels, f.labels) || !apiNameMatchesFilter(f.names, []string{b.Names}) {
 			continue
+		}
+		if len(f.status) > 0 && !contains(f.status, b.State) {
+			continue
+		}
+		if len(f.health) > 0 {
+			health := "none"
+			if b.Health != nil {
+				health = b.Health.Status
+			}
+			if !contains(f.health, health) {
+				continue
+			}
 		}
 		dir := boxDir(b.Names)
 		st, _ := readBoxState(dir)

@@ -1557,3 +1557,25 @@ Mit `start_period: 3s`:
     db healthy
 
 `healthcheck: disable: true`: Box ohne health.json, `compose ps --format=json` zeigt `Health: ""`. Der Zusatz aus dem ersten Zeitraum (4 Proben a 200 ms) ist entfallen; die Zeit vom Start bis healthy kommt jetzt aus der Taktung der Box und `start_period`.
+
+## ps --filter health= und status= (09.12.2026)
+
+Vorher wurde jeder Filterwert ohne `label=` als Labelname gelesen, also antwortete `--filter health=unhealthy` leer mit rc=0. Jetzt:
+
+    $ narwal ps --filter health=unhealthy
+    06fd90e06046   alpine:3.20   sleep 30   1s   Up 1s (unhealthy)   hcf
+
+    $ narwal ps -a --filter status=exited | head -3
+    e79bbccbcbc9   alpine      /lait tool list   Exited   Exited (0) 4h0m56s ago   alpine-1514362
+
+    $ narwal ps --filter health=kaputt
+    narwal ps: --filter health= wants healthy, unhealthy, starting or none, not "kaputt"   (rc=2)
+    $ narwal ps --filter foo=bar
+    narwal ps: --filter "foo" is not supported; narwal ps knows label=, health= and status=   (rc=2)
+
+Ueber den Socket (`GET /containers/json?filters=...`):
+
+    {"health":["unhealthy"]}                        -> 1 Box, /hcf, "Up 6s (unhealthy)"
+    {"health":["none"],"status":["running"]}        -> 2 Boxen (die debian-Boxen ohne Check)
+
+`health=none` trifft nur Boxen ohne Datei; Werte, die narwal nie erzeugt (paused, restarting, dead), sind erlaubt und liefern nichts.
