@@ -162,7 +162,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 			continue
 		case "--":
 			if i+1 < len(args) {
-				if image == "" {
+				if image == "" && rootfs == "" {
 					image = args[i+1]
 					i++
 				}
@@ -176,7 +176,14 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 			return 2
 		}
 		// The first bare word is the image, everything after it belongs to the
-		// program inside the box.
+		// program inside the box. With --rootfs there is no image to name, so
+		// the bare word is the program itself; taking it as an image made
+		// "narwal run --rootfs DIR /opt/x/chrome" try to pull
+		// docker.io//opt/x/chrome:latest (measured 09.12.2026).
+		if rootfs != "" {
+			cmdArgs = args[i:]
+			break
+		}
 		image = a
 		cmdArgs = args[i+1:]
 		break
