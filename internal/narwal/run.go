@@ -770,6 +770,17 @@ func setupRoot(spec runSpec) error {
 		_ = err
 	}
 	os.Symlink("pts/ptmx", filepath.Join(newroot, "dev", "ptmx"))
+	// /dev/shm is a tmpfs on every normal system and an image carries the
+	// directory; a bare --rootfs carries nothing, and chrome stops with
+	// "incorrect permissions on /dev/shm" (measured 09.12.2026). The size is
+	// the kernel default; a box that needs more passes -v or mounts its own.
+	shmDir := filepath.Join(newroot, "dev", "shm")
+	if err := os.MkdirAll(shmDir, 0o1777); err != nil {
+		return fmt.Errorf("mkdir /dev/shm: %w", err)
+	}
+	if err := unix.Mount("tmpfs", shmDir, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=1777"); err != nil {
+		fmt.Fprintf(os.Stderr, "narwal: /dev/shm not mounted: %v\n", err)
+	}
 	for _, link := range [][2]string{{"fd", "/proc/self/fd"}, {"stdin", "/proc/self/fd/0"},
 		{"stdout", "/proc/self/fd/1"}, {"stderr", "/proc/self/fd/2"}} {
 		os.Symlink(link[1], filepath.Join(newroot, "dev", link[0]))
