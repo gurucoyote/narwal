@@ -37,6 +37,42 @@ type inspectState struct {
 	ExitCode   int    `json:"ExitCode"`
 	StartedAt  string `json:"StartedAt"`
 	FinishedAt string `json:"FinishedAt"`
+	// Health is docker's State.Health; nil when the box has no healthcheck.
+	Health *inspectHealth `json:"Health,omitempty"`
+}
+
+// inspectHealth and inspectHealthLog use Docker's key names, because an agent
+// reads them with docker's own SDK and decodes into its struct.
+type inspectHealth struct {
+	Status        string             `json:"Status"`
+	FailingStreak int                `json:"FailingStreak"`
+	Log           []inspectHealthLog `json:"Log"`
+}
+
+type inspectHealthLog struct {
+	Start    string `json:"Start"`
+	End      string `json:"End"`
+	ExitCode int    `json:"ExitCode"`
+	Output   string `json:"Output"`
+}
+
+// inspectHealthOf reads the box's report; a box without one gets a nil, so the
+// field disappears instead of claiming "healthy".
+func inspectHealthOf(dir string) *inspectHealth {
+	r, err := readHealth(dir)
+	if err != nil || r == nil {
+		return nil
+	}
+	out := &inspectHealth{Status: r.Status, FailingStreak: r.FailingStreak, Log: []inspectHealthLog{}}
+	for _, p := range r.Log {
+		out.Log = append(out.Log, inspectHealthLog{
+			Start:    p.Start.Format(time.RFC3339Nano),
+			End:      p.End.Format(time.RFC3339Nano),
+			ExitCode: p.Exit,
+			Output:   p.Output,
+		})
+	}
+	return out
 }
 
 type inspectBoxCfg struct {
@@ -165,6 +201,7 @@ func inspectOneBox(dir, name string) (inspectBox, bool) {
 			Status: status, Running: running, Pid: pid, ExitCode: code,
 			StartedAt:  st.Created.Format(time.RFC3339Nano),
 			FinishedAt: finishedAt(st, running),
+			Health:     inspectHealthOf(dir),
 		},
 		Config: inspectBoxCfg{
 			Hostname: spec.Hostname, Env: spec.Env, Cmd: argv, WorkingDir: spec.Cwd,

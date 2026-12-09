@@ -48,6 +48,14 @@ type psEntry struct {
 	Labels     string `json:"Labels"`
 	Size       string `json:"Size"`
 	LocalVols  string `json:"LocalVolumes"`
+	// Health is narwal's addition to docker's ps json; the same verdict is in
+	// Status as "(healthy)" the way docker prints it.
+	Health *psHealth `json:"Health,omitempty"`
+}
+
+type psHealth struct {
+	Status        string `json:"Status"`
+	FailingStreak int    `json:"FailingStreak"`
 }
 
 type imageEntry struct {
@@ -217,6 +225,11 @@ func psEntries(all bool, now time.Time) ([]psEntry, error) {
 		if phase := boxPhase(dir, st); phase == "created" {
 			state, status, runningFor = "created", "Created", "Created"
 		}
+		var health *psHealth
+		if r, err := readHealth(dir); err == nil && r != nil {
+			status += healthSuffix(dir)
+			health = &psHealth{Status: r.Status, FailingStreak: r.FailingStreak}
+		}
 		out = append(out, psEntry{
 			ID:         boxID(st),
 			Names:      st.Name,
@@ -233,6 +246,7 @@ func psEntries(all bool, now time.Time) ([]psEntry, error) {
 			Labels:     labelsText(spec.Labels),
 			Size:       "",
 			LocalVols:  "",
+			Health:     health,
 		})
 	}
 	return out, nil

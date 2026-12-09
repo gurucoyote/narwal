@@ -1514,3 +1514,19 @@ Startperiod, Timeout und Neustart:
     $ narwal start hcbox       -> starting 1
 
 Der Status bleibt nach `stop` stehen, weil docker ihn auch stehen laesst (`docker ps -a` zeigt "(healthy)"); `rm` entfernt den Box-Ordner samt Datei, und `start` beginnt bei `starting`. Gegenprobe ohne Healthcheck: `narwal run -d alpine:3.20 sleep 5` legt keine health.json an, und ein Timing-Flag ohne Check wird mit Exit 2 abgelehnt.
+
+## Healthcheck: ps, inspect und die API (09.12.2026)
+
+    $ narwal run -d --name hcv --health-cmd "test -f /bereit" \
+        --health-interval 500ms --health-retries 2 alpine:3.20 sleep 60
+    $ narwal ps
+    ...  Up 2s (unhealthy)  hcv
+    $ narwal inspect hcv | jq '.State.Health'
+    {"Status": "unhealthy", "FailingStreak": 4, "Log": [{"Start": "...", "End": "...", "ExitCode": 1, "Output": ""}, ...]}
+
+Gegen den Socket (`narwal api --listen unix://...`, curl):
+
+    GET /containers/json   -> Status "Up 18s (unhealthy)", State "running"
+    GET /containers/{id}/json -> State.Health: unhealthy, FailingStreak 37, Log 5 Eintraege (Deckel greift)
+
+Das Log bleibt bei fuenf Eintraegen, obwohl 37 Proben fehlschlugen. `ps --format json` traegt zusaetzlich ein Feld `Health` mit `Status` und `FailingStreak`; eine Box ohne Healthcheck hat weder den Zusatz noch das Feld (`Health` fehlt im JSON, nicht null).

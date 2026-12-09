@@ -43,6 +43,25 @@ const maxHealthLog = 5
 // whole log would otherwise grow this file without bound.
 const maxProbeOutput = 256
 
+// healthSuffix is Docker's addition to the status text: " (healthy)",
+// " (unhealthy)" or " (health: starting)". No report means no suffix - a box
+// without a healthcheck must not pretend to have one.
+func healthSuffix(dir string) string {
+	r, err := readHealth(dir)
+	if err != nil || r == nil {
+		return ""
+	}
+	switch r.Status {
+	case "healthy":
+		return " (healthy)"
+	case "unhealthy":
+		return " (unhealthy)"
+	case "starting":
+		return " (health: starting)"
+	}
+	return ""
+}
+
 // readHealth is the reader's side, used by ps, inspect and the API. A missing
 // file means "this box has no healthcheck", which is not an error.
 func readHealth(dir string) (*healthReport, error) {

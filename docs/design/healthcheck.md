@@ -26,10 +26,10 @@ Uebernommen aus Docker/kern ist die Semantik (Defaults 30s/30s/3/0s, `starting` 
 - `narwal run`: `--health-cmd` (Wort oder JSON-Array), `--health-interval`, `--health-timeout`, `--health-retries`, `--health-start-period`, `--health-start-interval`, `--no-healthcheck`. Ein Timing-Flag ohne Check wird abgelehnt, nicht ignoriert.
 - Die Schleife: erste Probe nach 100 ms, dann `interval`; innerhalb `start_period` gilt `start_interval`; Timeout killt die Prozessgruppe (Log-Exit 124); Ausgabe je Probe 256 Byte, letzte 5 Proben im Log; die Probe laeuft als Box-User im `WORKDIR` mit der Box-Umgebung.
 - `stop` laesst den letzten Stand stehen (wie docker), `start` beginnt bei `starting`, `rm` raeumt die Datei mit dem Ordner weg.
+- `ps` zeigt Docker's Zusatz (`Up 5 min (healthy)`, `(unhealthy)`, `(health: starting)`), `ps --format json` traegt `Health`, `inspect` und `/containers/{id}/json` tragen `State.Health`, und `/containers/json` denselben Status-Text - alle aus derselben health.json. Eine Box ohne Check bekommt kein Feld.
 
 ## Was fehlt (offene Tickets)
 
-- narwal-ces: `ps`, `inspect` und die Docker-API zeigen den Status (`Up 5 min (healthy)`, `State.Health`).
 - narwal-m4k: compose liest den Box-Status statt eigener 4x200-ms-Proben.
 
 ## Grenzen, die bleiben
