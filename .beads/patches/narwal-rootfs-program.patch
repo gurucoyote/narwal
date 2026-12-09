@@ -1,0 +1,41 @@
+From 3eb1dd2aa0d77dcc63c937e260f5f50b4024d385 Mon Sep 17 00:00:00 2001
+From: herrnhut <herrnhut@example.invalid>
+Date: Wed, 9 Dec 2026 02:25:45 +0100
+Subject: [PATCH] run: with --rootfs the bare word is the program, not an image
+
+---
+ internal/narwal/run.go | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/internal/narwal/run.go b/internal/narwal/run.go
+index fd567f3..ff11f19 100644
+--- a/internal/narwal/run.go
++++ b/internal/narwal/run.go
+@@ -162,7 +162,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
+ 			continue
+ 		case "--":
+ 			if i+1 < len(args) {
+-				if image == "" {
++				if image == "" && rootfs == "" {
+ 					image = args[i+1]
+ 					i++
+ 				}
+@@ -176,7 +176,14 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
+ 			return 2
+ 		}
+ 		// The first bare word is the image, everything after it belongs to the
+-		// program inside the box.
++		// program inside the box. With --rootfs there is no image to name, so
++		// the bare word is the program itself; taking it as an image made
++		// "narwal run --rootfs DIR /opt/x/chrome" try to pull
++		// docker.io//opt/x/chrome:latest (measured 09.12.2026).
++		if rootfs != "" {
++			cmdArgs = args[i:]
++			break
++		}
+ 		image = a
+ 		cmdArgs = args[i+1:]
+ 		break
+-- 
+2.56.1
+

@@ -1,0 +1,34 @@
+From e79e3b9acdec8a235dc993084bc2dcf11a7b4861 Mon Sep 17 00:00:00 2001
+From: herrnhut <herrnhut@example.invalid>
+Date: Wed, 9 Dec 2026 02:39:32 +0100
+Subject: [PATCH] run: mount a tmpfs on /dev/shm for every box
+
+---
+ internal/narwal/run.go | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/internal/narwal/run.go b/internal/narwal/run.go
+index ff11f19..a6b149e 100644
+--- a/internal/narwal/run.go
++++ b/internal/narwal/run.go
+@@ -777,6 +777,17 @@ func setupRoot(spec runSpec) error {
+ 		_ = err
+ 	}
+ 	os.Symlink("pts/ptmx", filepath.Join(newroot, "dev", "ptmx"))
++	// /dev/shm is a tmpfs on every normal system and an image carries the
++	// directory; a bare --rootfs carries nothing, and chrome stops with
++	// "incorrect permissions on /dev/shm" (measured 09.12.2026). The size is
++	// the kernel default; a box that needs more passes -v or mounts its own.
++	shmDir := filepath.Join(newroot, "dev", "shm")
++	if err := os.MkdirAll(shmDir, 0o1777); err != nil {
++		return fmt.Errorf("mkdir /dev/shm: %w", err)
++	}
++	if err := unix.Mount("tmpfs", shmDir, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=1777"); err != nil {
++		fmt.Fprintf(os.Stderr, "narwal: /dev/shm not mounted: %v\n", err)
++	}
+ 	for _, link := range [][2]string{{"fd", "/proc/self/fd"}, {"stdin", "/proc/self/fd/0"},
+ 		{"stdout", "/proc/self/fd/1"}, {"stderr", "/proc/self/fd/2"}} {
+ 		os.Symlink(link[1], filepath.Join(newroot, "dev", link[0]))
+-- 
+2.56.1
+
