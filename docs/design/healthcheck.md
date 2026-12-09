@@ -27,10 +27,11 @@ Uebernommen aus Docker/kern ist die Semantik (Defaults 30s/30s/3/0s, `starting` 
 - Die Schleife: erste Probe nach 100 ms, dann `interval`; innerhalb `start_period` gilt `start_interval`; Timeout killt die Prozessgruppe (Log-Exit 124); Ausgabe je Probe 256 Byte, letzte 5 Proben im Log; die Probe laeuft als Box-User im `WORKDIR` mit der Box-Umgebung.
 - `stop` laesst den letzten Stand stehen (wie docker), `start` beginnt bei `starting`, `rm` raeumt die Datei mit dem Ordner weg.
 - `ps` zeigt Docker's Zusatz (`Up 5 min (healthy)`, `(unhealthy)`, `(health: starting)`), `ps --format json` traegt `Health`, `inspect` und `/containers/{id}/json` tragen `State.Health`, und `/containers/json` denselben Status-Text - alle aus derselben health.json. Eine Box ohne Check bekommt kein Feld.
+- compose gibt den healthcheck der Datei (oder des Images, wenn die Datei keins nennt) in den runSpec und liest danach nur noch die health.json: `depends_on: condition: service_healthy` wartet auf den echten Status, `compose ps` zeigt ihn live, eigene Proben gibt es nicht mehr. `disable: true` und `["NONE"]` schalten ab und ersetzen auch ein Image-HEALTHCHECK.
 
-## Was fehlt (offene Tickets)
+## Was noch fehlt
 
-- narwal-m4k: compose liest den Box-Status statt eigener 4x200-ms-Proben.
+- `health_action` (kill/restart bei unhealthy) gibt es nicht, bewusst: wer das braucht, haengt es an ein eigenes Skript.
 
 ## Grenzen, die bleiben
 

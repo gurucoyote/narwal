@@ -18,8 +18,10 @@ verändert.
 - networks: ein Netz je Dienst, mit DROP-Regeln zwischen den Netzen wie bei
   docker. Der Dienstname löst im Netz auf.
 - depends_on als Liste und mit Bedingung (service_started, service_healthy).
-- healthcheck mit test, interval, timeout, retries, start_period, abgefragt
-  während up läuft.
+- healthcheck mit test, interval, timeout, retries, start_period; die Definition
+  geht in den runSpec der Box, deren Init sie periodisch ausfuehrt, und up,
+  depends_on service_healthy und ps lesen den Status aus der health.json der Box
+  (docs/design/healthcheck.md).
 - restart mit no, always, unless-stopped, on-failure, angewendet beim Anlauf
   und beim nächsten up. Kein Dauer-Watcher.
 - profiles mit --profile NAME: Dienste mit Profil starten nur, wenn das

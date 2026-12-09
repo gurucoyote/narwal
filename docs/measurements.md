@@ -1530,3 +1530,30 @@ Gegen den Socket (`narwal api --listen unix://...`, curl):
     GET /containers/{id}/json -> State.Health: unhealthy, FailingStreak 37, Log 5 Eintraege (Deckel greift)
 
 Das Log bleibt bei fuenf Eintraegen, obwohl 37 Proben fehlschlugen. `ps --format json` traegt zusaetzlich ein Feld `Health` mit `Status` und `FailingStreak`; eine Box ohne Healthcheck hat weder den Zusatz noch das Feld (`Health` fehlt im JSON, nicht null).
+
+## compose liest den Box-Status statt eigener Proben (09.12.2026)
+
+Stack in einem Scratch-Ordner: `db` (alpine:3.20, Kommando `sleep 2; touch /bereit; sleep 60`, healthcheck `test -f /bereit`, interval 500ms, retries 2) und `web` mit `depends_on: db: condition: service_healthy`.
+
+Ohne start_period, wie erwartet:
+
+    $ narwal compose up -d
+    Started db (db)
+    narwal compose: service "db": db is unhealthy (its healthcheck keeps failing; ...)
+
+Mit `start_period: 3s`:
+
+    $ time narwal compose up -d
+    Started db (db)
+    Started web (web)
+    real 0m2,688s        (up wartete, bis db healthy war, dann erst web)
+
+    $ narwal compose ps --format=json
+    db running 'healthy'; web running ''
+
+    $ narwal exec db /bin/rm /bereit; sleep 1.5; composer ps ...
+    db running unhealthy          (compose hat nicht selbst geprobt, es liest health.json)
+    $ narwal exec db /bin/touch /bereit; sleep 1
+    db healthy
+
+`healthcheck: disable: true`: Box ohne health.json, `compose ps --format=json` zeigt `Health: ""`. Der Zusatz aus dem ersten Zeitraum (4 Proben a 200 ms) ist entfallen; die Zeit vom Start bis healthy kommt jetzt aus der Taktung der Box und `start_period`.

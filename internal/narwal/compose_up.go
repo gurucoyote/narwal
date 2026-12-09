@@ -159,12 +159,12 @@ func runComposeUp(project *composeProject, source string, force, noBuild, orphan
 			box = started2
 			started[name] = box
 		}
-		if hc := project.Services[name].Healthcheck; hc != nil && len(hc.Test) > 0 && !hc.Disable {
-			if runHealthTest(box, hc) {
+		if status := composeHealthStatus(box); status != "" {
+			if status == "healthy" {
 				fmt.Fprintf(stdout, "%s healthy\n", name)
 				health[name] = "healthy"
 			} else {
-				fmt.Fprintf(stdout, "%s starting\n", name)
+				fmt.Fprintf(stdout, "%s %s\n", name, status)
 				health[name] = "unhealthy"
 			}
 		}
@@ -174,14 +174,12 @@ func runComposeUp(project *composeProject, source string, force, noBuild, orphan
 	// boxes behind that nobody can find again.
 	state := composeUpState{Project: projectName(project), File: source, Started: started, Networks: ctxNetworks(project), Health: health, Time: time.Now()}
 	for _, name := range order {
-		hc := project.Services[name].Healthcheck
-		if hc == nil || len(hc.Test) == 0 || hc.Disable {
-			continue
-		}
-		if runHealthTest(started[name], hc) {
-			health[name] = "healthy"
-		} else {
-			health[name] = "unhealthy"
+		if status := composeHealthStatus(started[name]); status != "" {
+			if status == "healthy" {
+				health[name] = "healthy"
+			} else if health[name] == "" {
+				health[name] = "unhealthy"
+			}
 		}
 	}
 	if err := saveComposeState(state); err != nil {
@@ -357,10 +355,15 @@ func (ctx *composeRun) startService(name string, force, noBuild bool, stdout, st
 		return "", err
 	}
 	os.MkdirAll(dir, 0o755)
+	var boxHealth *healthSpec
+	if h := composeHealthSpec(svc, imgDir); h.enabled() {
+		withDefaults := h.withDefaults()
+		boxHealth = &withDefaults
+	}
 	spec := runSpec{
 		Rootfs: filepath.Join(imgDir, "rootfs"), BoxDir: dir, Argv: argv, Env: env, Cwd: cwd,
 		Hostname: host, Mounts: mounts, Net: "boxnet", NetName: netName, NetIP: netIP, Ports: ports,
-		User: svc.User, Labels: composeLabels(ctx.project, name, svc),
+		User: svc.User, Labels: composeLabels(ctx.project, name, svc), Health: boxHealth,
 	}
 	b, err := json.Marshal(spec)
 	if err != nil {
@@ -578,14 +581,12 @@ func (ctx *composeRun) savePartial(started, health map[string]string) {
 	// as unhealthy although it has since become healthy. Measure once more
 	// before the state is stored, the same way the end of up does.
 	for svc, box := range started {
-		hc := ctx.project.Services[svc].Healthcheck
-		if hc == nil || len(hc.Test) == 0 || hc.Disable {
-			continue
-		}
-		if runHealthTest(box, hc) {
-			health[svc] = "healthy"
-		} else {
-			health[svc] = "unhealthy"
+		if status := composeHealthStatus(box); status != "" {
+			if status == "healthy" {
+				health[svc] = "healthy"
+			} else if health[svc] == "" {
+				health[svc] = "unhealthy"
+			}
 		}
 	}
 	proj := projectName(ctx.project)
@@ -702,16 +703,12 @@ func runComposePs(project *composeProject, profiles []string, format string, std
 				e.RunningFor = time.Since(st.Created).Round(time.Second).String()
 				if boxAlive(st.PID) {
 					e.State = "running"
-					// Health is measured now instead of read from the state up
-					// wrote: a service that fell over after up must not keep
-					// looking healthy (measured 06.12.2026, acmesh-o3rf). The
-					// state keeps the last stand of up, ps answers for now.
-					if hc := svc.Healthcheck; hc != nil && len(hc.Test) > 0 && !hc.Disable {
-						if runHealthTest(b, hc) {
-							e.Health = "healthy"
-						} else {
-							e.Health = "unhealthy"
-						}
+					// Health is the box's own live verdict from its init
+					// (health.json), not the snapshot up wrote: a service that
+					// fell over after up must not keep looking healthy
+					// (measured 06.12.2026, acmesh-o3rf).
+					if status := composeHealthStatus(b); status != "" {
+						e.Health = status
 					}
 				} else {
 					e.State = "exited"
@@ -815,106 +812,75 @@ func runComposeExec(project *composeProject, service string, argv []string, stdi
 	return runExec(args, stdin, stdout, stderr)
 }
 
-// runHealthTest runs the test inside the box. CMD-SHELL joins the rest into one
-// shell line; CMD runs the words as given. A missing test is not an error: the
-// service simply reports no health.
-//
-// The test is repeated a few times before it counts as failed. A box answers a
-// trivial exec before its own command has run (measured 06.12.2026: api was
-// reported unhealthy while /tmp was still empty, and healthy a moment later),
-// so a single probe right after launch is a coin toss rather than a verdict.
-func runHealthTest(box string, hc *composeHealthcheck) bool {
-	if hc == nil || len(hc.Test) == 0 || hc.Disable {
-		return true
+// composeHealthSpec is the healthcheck a service box gets: the one the file
+// declares, else the image's own. A file entry replaces the image's entirely,
+// and "disable: true" or ["NONE"] switches both off - that is Docker's rule.
+func composeHealthSpec(svc composeService, imgDir string) *healthSpec {
+	if hc := svc.Healthcheck; hc != nil {
+		if hc.Disable || len(hc.Test) == 0 || strings.EqualFold(hc.Test[0], "NONE") {
+			return nil
+		}
+		out := &healthSpec{Test: append([]string{}, hc.Test...), Retries: hc.Retries}
+		if d, err := time.ParseDuration(hc.Interval); err == nil && d > 0 {
+			out.Interval = d
+		}
+		if d, err := time.ParseDuration(hc.Timeout); err == nil && d > 0 {
+			out.Timeout = d
+		}
+		if d, err := time.ParseDuration(hc.StartPeriod); err == nil && d > 0 {
+			out.StartPeriod = d
+		}
+		return out
 	}
-	// The probe's own output goes nowhere: a healthcheck like redis-cli ping
-	// writes plain text, and that used to land in the middle of "ps
-	// --format=json" (measured 06.12.2026 with jq -s).
-	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	cfg, err := readImageConfig(imgDir)
 	if err != nil {
-		return false
+		return nil
 	}
-	defer devnull.Close()
-	// The box's init needs a moment before the root is in place; joining a
-	// namespace too early sees the host root (measured 05.12.2026: "cat
-	// /marke.txt: No such file" straight after up). Wait for the box to answer.
-	deadline := time.Now().Add(10 * time.Second)
-	ready := false
-	for time.Now().Before(deadline) {
-		st, err := readBoxState(boxDir(box))
-		if err != nil || !boxAlive(st.PID) {
-			break
-		}
-		if code := runExec([]string{box, "true"}, nil, devnull, devnull); code == 0 {
-			ready = true
-			break
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	if !ready {
-		return false
-	}
-	args := []string{box}
-	if hc.Test[0] == "CMD-SHELL" {
-		args = append(args, "/bin/sh", "-c", strings.Join(hc.Test[1:], " "))
-	} else if hc.Test[0] == "CMD" {
-		args = append(args, hc.Test[1:]...)
-	} else {
-		args = append(args, hc.Test...)
-	}
-	for attempt := 1; attempt <= healthProbes; attempt++ {
-		if runExec(args, nil, devnull, devnull) == 0 {
-			return true
-		}
-		if attempt < healthProbes {
-			time.Sleep(200 * time.Millisecond)
-		}
-	}
-	return false
+	return healthSpecFromImage(cfg.Config.Healthcheck)
 }
 
-// healthProbes bounds the repeats of one health verdict: enough to survive a
-// box that is still running its own command, short enough that a broken service
-// is reported instead of hidden.
-const healthProbes = 4
+// composeHealthStatus reads the verdict the box's own init wrote - compose no
+// longer probes by itself. "" means the box has no healthcheck.
+func composeHealthStatus(box string) string {
+	r, err := readHealth(boxDir(box))
+	if err != nil || r == nil {
+		return ""
+	}
+	return r.Status
+}
 
-// waitHealthy polls the health test until it passes or the retries run out.
-// Two more times five seconds, so a slow start is not reported as unhealthy.
+// waitHealthy waits until the box reports healthy, the way "depends_on:
+// condition: service_healthy" means it. The durations of the entry decide how
+// long that may take; an unhealthy verdict fails at once, as docker does.
 func waitHealthy(box string, hc *composeHealthcheck, stdout, stderr *os.File) error {
-	interval := 5 * time.Second
-	if hc.Interval != "" {
+	interval := time.Second
+	if hc != nil {
 		if d, err := time.ParseDuration(hc.Interval); err == nil && d > 0 {
 			interval = d
 		}
 	}
 	timeout := 30 * time.Second
-	if hc.Timeout != "" {
+	if hc != nil {
 		if d, err := time.ParseDuration(hc.Timeout); err == nil && d > 0 {
 			timeout = d
 		}
 	}
-	retries := hc.Retries
-	if retries <= 0 {
-		retries = 3
-	}
 	start := time.Now()
 	deadline := start.Add(timeout)
-	if hc.StartPeriod != "" {
+	if hc != nil {
 		if d, err := time.ParseDuration(hc.StartPeriod); err == nil && d > 0 {
 			deadline = start.Add(d + timeout)
 		}
 	}
-	attempts := 0
 	for {
-		if time.Now().After(deadline) {
-			return fmt.Errorf("health check did not pass within %s (%d attempts)", timeout, attempts)
-		}
-		attempts++
-		if runHealthTest(box, hc) {
+		switch composeHealthStatus(box) {
+		case "healthy":
 			return nil
+		case "unhealthy":
+			return fmt.Errorf("%s is unhealthy (its healthcheck keeps failing; see \"narwal inspect %s\")", box, box)
 		}
-		if attempts > retries {
-			return fmt.Errorf("health check failed %d times", attempts)
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s did not turn healthy within %s", box, time.Since(start).Round(time.Second))
 		}
 		time.Sleep(interval)
 	}
