@@ -104,8 +104,12 @@ vom Start vergeben und in `spec.json` festgehalten), `ImageInspect.Size` als
 Text statt Bytes, gzip im `PUT /archive`, und einen `filters`-Parameter, der als
 `map[string][]string` gelesen wurde - die CLI schickt diese Form, eine SDK die
 Form `{"label":{"k=v":true}}`, also kam vorher jeder Filter leer zurueck und die
-Liste enthielt jede Box. Ryuk bleibt offen: sein Container startet, erreicht den
-Socket im Box-`/var/run` aber nicht.
+Liste enthielt jede Box. Ryuk laeuft inzwischen: der Reaper startet, erreicht den
+Socket und beendet seine Boxen (08.12.2026, v0.34.0 und v0.45.0, acht von acht
+Schritten gruen ohne TESTCONTAINERS_RYUK_DISABLED). Drei Fehler lagen in narwal,
+nicht in Ryuk: das Mount-Ziel folgte absoluten Symlinks auf den Host, der
+71-Zeichen-Name brach sethostname, und "started" hiess noch nicht "der Port
+antwortet".
 
 Zwei Grenzen, die bleiben: Logs sind reine stdout-Rahmen, weil eine Box beide
 Ströme in eine Datei schreibt; und der Socket hat 0600, weil es keine
