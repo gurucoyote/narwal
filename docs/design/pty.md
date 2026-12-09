@@ -100,41 +100,91 @@ strengen Leser abgelehnt. Mit dem Feature werden zwei Felder im
 `composeService` daraus, die in `runSpec` landen; `tty: true` bei `-d` faellt
 unter dieselbe Ablehnung wie `run -d -t`.
 
+## Das Rad ist schon erfunden
+
+Zwei eigene Projekte haben die Bausteine, geprueft 09.12.2026:
+
+- `/root/suntoad/cmd/st/pty_linux.go` (172 Zeilen, nur `syscall`, keine
+  Fremdbibliothek): `openPTY` (ptmx, TIOCSPTLCK, TIOCGPTN), `setWindow`
+  (TIOCSWINSZ), `quietSlave` (Termios ECHO aus), und `shellSysProcAttr(ctty)`
+  als `Setsid`/`Setctty`/`Ctty`. Der Kommentar dort nennt die Falle, die auch
+  narwal treffen wird: `Ctty` zaehlt in den FDs des Kindes, nicht in denen des
+  Aufrufers. Genau diese Datei ist der Bauplan fuer den Linux-Kern; uebernehmen
+  statt neu erfinden (beides eigene Projekte).
+- `/root/suntoad/cmd/st/pty_windows.go` (525 Zeilen, nur `x/sys/windows`):
+  eine laufende ConPTY ohne Bibliothek (`CreatePseudoConsole`,
+  `ResizePseudoConsole`, eigenes `CreateProcessW`), mit drei teuer erkauften
+  Lehren im Kopfkommentar: das Pseudokonsolen-Attribut nimmt das Handle selbst
+  (nicht den Zeiger), `CreateProcessW` muss direkt gerufen werden (Go setzt
+  `cb` sonst auf die Groesse von STARTUPINFO, dann faellt die Attributliste
+  weg), und das Kind darf die Standard-Handles des Aufrufers nicht erben
+  (STARTF_USESTDHANDLES mit INVALID_HANDLE_VALUE, `bInheritHandles` false).
+  Dazu `scripts/winrun.sh` (Programm in den Windows-Temp-Ordner, per cmd.exe
+  starten, Bericht von der Platte lesen) und `pty_windows_test.go`.
+- `/root/remu`: die Anschlussseite. `internal/session/attach.go` macht
+  `term.MakeRaw` auf stdin und stellt es mit defer zurueck, pollt die Groesse
+  und schickt nur Aenderungen (sonst tausende resize-Ereignisse), und
+  `planning/windows-port.md` haelt fest, dass Go kein `PseudoConsole`-Feld in
+  `SysProcAttr` hat - dieselbe Erkenntnis wie in suntoads Windows-Datei.
+
+Fuer narwal heisst das: Linux aus suntoads Linux-Datei, Rohmodus und
+Groessenweitergabe aus remus attach. ConPTY braucht narwal selbst dann nicht,
+wenn es je einen Windows-seitigen Terminalweg gibt - die Vorlage liegt fertig
+in suntoad.
+
 ## Windows
 
 Heute lehnt `internal/wslrun` `-t`/`-it` mit einem Satz ab, weil ungemessen.
 Der Bau dort ist eine Weiterreichung: `cmd/narwal` ruft `wsl.Run`, das
-`wsl.exe -d DISTRO -u root --exec /bin/narwal ...` startet. Zwei Dinge sind zu
-klaeren:
+`wsl.exe -d DISTRO -u root --exec /bin/narwal ...` startet.
 
-1. `wsl.exe` gibt der Distribution nur dann ein pty, wenn es selbst an einer
-   Windows-Konsole haengt. `wsl.run` haengt aber `decodeWriter` zwischen
-   Prozess und Aufrufer (UTF-8 nach Konsolencodepage), also ist stdout ein
-   Rohr - und damit bekommt die Linux-Seite kein Terminal. Fuer `-t` muss der
-   Aufruf die echten Konsolen-Handles durchreichen (kein decodeWriter, `Stdin`
-   und `Stdout` direkt), sonst bleibt es beim Rohr.
-2. Ohne decodeWriter kommt UTF-8 ungefiltert an; ob die Windows-Konsole das
-   richtig zeigt, haengt an der Codepage (`SetConsoleOutputCP(65001)` bzw.
-   `chcp 65001`).
+GEMESSEN am 09.12.2026 (eigene Probe, GOOS=windows, per `start /wait` in einer
+echten Konsole gestartet; die Linux-Seite schrieb ihre Antwort ueber drvfs weg,
+damit wsl.exe' eigene Ausgabe nichts verfaelscht):
 
-UNGEMESSEN: ob `wsl.exe` bei durchgereichten Handles wirklich ein pty
-allokiert und wie es sich mit `--exec` verhaelt. Zwei billige Proben davor:
-`wsl.exe -d DISTRO --exec /bin/busybox sh -c 'test -t 0 && echo ja || echo nein'`
-aus cmd.exe bzw. Windows Terminal, einmal mit Umleitung, einmal ohne. Faellt die
-Antwort "nein" aus, bleibt nur ConPTY im Windows-Prozess (Pseudoconsole,
-`CreatePseudoConsole` und die beiden Pipes) - das ist ein eigenes Stueck Arbeit
-und waere fuer den ersten Schritt nicht noetig, solange die Linux-Seite steht
-und Windows ehrlich ablehnt.
+| Aufruf | test -t 0 | test -t 1 | /dev/tty |
+| --- | --- | --- | --- |
+| Konsolen-Handles durchgereicht | ja | ja | offen |
+| Rohre (wie heute via decodeWriter) | nein | nein | offen |
+| nur stdin Konsole | ja | nein | offen |
+
+Damit ist die offene Frage beantwortet: wsl.exe gibt der Distribution ein pty,
+sobald der Aufruf an einer Konsole haengt, und zwar vollstaendig, wenn stdin und
+stdout die Konsolen-Handles sind. Interessant und wichtig: `/dev/tty` ist auch
+ohne tty auf 0/1 offen - wsl.exe legt immer ein pty an; nur die Standard-FDs
+sind dann Rohre. `test -t 0` ist also der ehrliche Test, nicht `/dev/tty`.
+
+Folge fuer `internal/wslrun`:
+
+1. Bei `-t` die echten Handles durchreichen: `Stdin` und `Stdout` direkt an
+   `exec.Command`, ohne `decodeWriter` dazwischen, und ohne Zeilenpufferung.
+2. Ohne `decodeWriter` kommt UTF-8 ungefiltert an die Windows-Konsole; die
+   Codepage muss stimmen (`SetConsoleOutputCP(65001)` bzw. `chcp 65001`), sonst
+   erscheinen Umlaute falsch. UNGEMESSEN, ob Windows Terminal das von selbst
+   richtig macht; das ist die naechste kleine Probe.
+3. `-t` ohne Konsole auf stdin (Umleitung, Pipe, Aufruf aus einem Agenten) wird
+   abgelehnt wie auf Linux ("the input device is not a TTY"), sonst haengt das
+   Programm mit einem pty, das niemand liest.
+4. Der Windows-Shim muss sonst nichts wissen: das PTY lebt in der Distribution,
+   die Linux-Seite macht Rohmodus, Groesse und Signale.
+
+UNGEMESSEN bleibt nur, ob die Weiterreichung durch zwei Schichten (narwal.exe ->
+wsl.exe) unter Windows Terminal genau dasselbe tut wie unter conhost: die Probe
+lief in einer Konsole, die `cmd.exe /c start` geoeffnet hat. Windows Terminal
+gibt ein ConPTY als Konsole, das sollte fuer wsl.exe dasselbe sein, ist aber
+nicht gemessen.
 
 ## Aufwand, grob
 
-- PTY oeffnen, roh schalten, kopieren, Groesse: 0,5 Tage (mit Tests ohne Box).
+- PTY oeffnen, roh schalten, kopieren, Groesse: 0,5 Tage (mit Tests ohne Box),
+  zu zwei Dritteln Abschreiben aus suntoads `pty_linux.go`.
 - `run -t` inklusive Init-Aenderung und Ablehnung von `-d -t`: 0,5 Tage.
 - `exec -t`: 0,25 Tage, weil der Helfer schon existiert.
 - API `exec` mit `Tty` und `ConsoleSize`: 0,5 Tage.
 - compose `tty`/`stdin_open`: 0,25 Tage.
-- Windows: Probe 0,25 Tage; durchgereichte Handles weitere 0,25; ConPTY, falls
-  noetig, 1-2 Tage.
+- Windows: Probe erledigt (0). Handles durchreichen plus Codepage 0,25 Tage,
+  Windows-Terminal-Probe 0,1. ConPTY entfaellt, solange der Weg ueber wsl.exe
+  traegt; die Vorlage liegt in suntoad, falls nicht.
 
 ## Abnahme
 
