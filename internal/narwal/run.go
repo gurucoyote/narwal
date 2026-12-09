@@ -618,6 +618,16 @@ func initBox(args []string, stderr *os.File) int {
 		fmt.Fprintf(stderr, "narwal: init: %v\n", err)
 		return 1
 	}
+	// The health report is written from inside the box, but read by the host.
+	// The box directory is opened here, before the pivot, because afterwards
+	// the host path is gone; openat and renameat keep the writes atomic through
+	// the fd that survives the pivot.
+	healthFD := -1
+	if spec.Health.enabled() {
+		if fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0); err == nil {
+			healthFD = fd
+		}
+	}
 	// A stop can arrive before the program exists: "run -d" returns the moment
 	// the init starts, and a stop right after used to kill the init while it was
 	// still building the root - the exit file stayed empty and whoever waited
@@ -721,6 +731,12 @@ func initBox(args []string, stderr *os.File) int {
 	}
 
 	programStarted.Store(true)
+	// The periodic health check runs as a goroutine of this init: it lives
+	// exactly as long as the box, needs no daemon and no timer, and it is
+	// already inside every namespace the probe needs.
+	if healthFD >= 0 {
+		go runHealthLoop(healthFD, time.Now(), spec)
+	}
 	// Forward what a "stop" sends to the program itself, and reap everything:
 	// as PID 1 this process is the only one that can collect orphans.
 	sigs := make(chan os.Signal, 8)

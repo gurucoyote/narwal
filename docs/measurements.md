@@ -1482,3 +1482,35 @@ Demo-Image schrieb nichts: busybox' `nc -l` gibt die empfangene Anfrage nicht au
 stdout aus, die Zeile `GET / HTTP/1.1` aus dem frueheren Lauf kam aus einer
 anderen Fassung des Befehls. Mit einer Marke im Befehl (`echo bereit`) steht
 `7 logs: "bereit\n"` - der Endpunkt ist in Ordnung.
+
+## Healthcheck: die Schleife im Box-Init (09.12.2026)
+
+Gemessen am Binary aus dem Arbeitsbaum (root, alpine:3.20 aus dem Store), Healthcheck ueber `--health-cmd`, Status in `<store>/boxes/<name>/health.json`.
+
+    $ narwal run -d --name hcbox --health-cmd "test -f /bereit" \
+        --health-interval 1s --health-retries 2 alpine:3.20 sleep 60
+    hcbox
+    $ sleep 1;  cat ~/.cache/narwal/boxes/hcbox/health.json
+    {"status":"starting","failing_streak":1,"log":[...]}
+    $ sleep 3;  cat ...
+    {"status":"unhealthy","failing_streak":4,"log":[...]}
+    $ narwal exec hcbox /bin/touch /bereit; sleep 2; cat ...
+    healthy 0
+    $ narwal exec hcbox /bin/rm /bereit; sleep 2.5; cat ...
+    unhealthy 3
+
+Startperiod, Timeout und Neustart:
+
+    $ narwal run -d --name hcstart --health-cmd "false" --health-interval 500ms \
+        --health-start-period 3s --health-retries 1 alpine:3.20 sleep 30
+    in StartPeriod (t+2s): starting 4      (vier Fehlschlaege, Status bleibt starting)
+    nach StartPeriod (t+4,5s): unhealthy 9
+
+    $ narwal run -d --name hctime --health-cmd "sleep 30" --health-timeout 1s \
+        --health-interval 3s alpine:3.20 sleep 30
+    t+4s: log[-1] = exit 124, "healthcheck timed out after 1s"
+
+    $ narwal stop hcbox        -> health.json bleibt mit letztem Stand (wie docker)
+    $ narwal start hcbox       -> starting 1
+
+Der Status bleibt nach `stop` stehen, weil docker ihn auch stehen laesst (`docker ps -a` zeigt "(healthy)"); `rm` entfernt den Box-Ordner samt Datei, und `start` beginnt bei `starting`. Gegenprobe ohne Healthcheck: `narwal run -d alpine:3.20 sleep 5` legt keine health.json an, und ein Timing-Flag ohne Check wird mit Exit 2 abgelehnt.
