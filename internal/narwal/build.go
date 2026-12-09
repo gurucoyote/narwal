@@ -424,6 +424,13 @@ func buildImage(ins []instruction, opts buildOptions, ctxDir string, stdin, stdo
 			}
 		case "MAINTAINER":
 			cfg.Author = args
+		case "HEALTHCHECK":
+			hc, err := parseHealthcheck(args, in.line)
+			if err != nil {
+				cleanup()
+				return "", err
+			}
+			cfg.Config.Healthcheck = hc
 		}
 		// Every instruction that did not advance the chain itself still moves it:
 		// a changed ENV or WORKDIR has to invalidate the RUN behind it, even

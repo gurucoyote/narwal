@@ -21,7 +21,7 @@ type instruction struct {
 var knownInstructions = map[string]bool{
 	"FROM": true, "ARG": true, "ENV": true, "RUN": true, "COPY": true, "ADD": true,
 	"WORKDIR": true, "CMD": true, "ENTRYPOINT": true, "EXPOSE": true,
-	"USER": true, "LABEL": true, "MAINTAINER": true,
+	"USER": true, "LABEL": true, "MAINTAINER": true, "HEALTHCHECK": true,
 }
 
 // parseDockerfile reads a Dockerfile: "#" comments, blank lines and backslash

@@ -121,6 +121,18 @@ Flags of run:
                        A box that needs one of them takes off and says so.
   --rootfs DIR         run DIR as the root filesystem instead of an image
   --shell              start /bin/sh instead of the image's command
+  --health-cmd CMD     run CMD inside the box every interval to decide health;
+                       the word goes through /bin/sh, a JSON array ("[\"a\"]")
+                       runs directly (default: the image's HEALTHCHECK)
+  --health-interval D  how often the check runs (default 30s)
+  --health-timeout D   how long one check may take, then it is killed (30s)
+  --health-retries N   failed checks in a row before unhealthy (default 3)
+  --health-start-period D
+                       time the box needs to boot; failing checks keep the
+                       status starting for this long (default 0s)
+  --health-start-interval D
+                       interval during the start period (default: interval)
+  --no-healthcheck     run no check, even when the image declares one
 
 Flags of ps, images and version:
   --format json        print Docker's JSON: one object per line

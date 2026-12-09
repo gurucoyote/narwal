@@ -43,6 +43,9 @@ type runSpec struct {
 	Ports    []string    `json:"ports,omitempty"`
 	// User is "uid", "uid:gid", "name" or "name:group"; empty means root.
 	User string `json:"user,omitempty"`
+	// Health is the check the box inherited from its image or got on the
+	// command line; nil or NONE means there is none.
+	Health *healthSpec `json:"health,omitempty"`
 	// UID, GID and Groups are the resolved form of User, written by the parent
 	// before the box starts: the user namespace has to map these ids, and the
 	// mapping cannot change afterwards.
@@ -82,6 +85,16 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		labels   map[string]string
 		image    string
 		cmdArgs  []string
+
+		healthCmd         string
+		healthCmdSet      bool
+		healthInterval    time.Duration
+		healthTimeout     time.Duration
+		healthStartPeriod time.Duration
+		healthStartInterv time.Duration
+		healthRetries     int
+		healthRetriesSet  bool
+		noHealth          bool
 	)
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -150,12 +163,64 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 			network = v
 			continue
 		}
+		if v, ok := flagValue(args, &i, "--health-cmd", ""); ok {
+			healthCmd, healthCmdSet = v, true
+			continue
+		}
+		if v, ok := flagValue(args, &i, "--health-interval", ""); ok {
+			d, err := parseHealthDuration("--health-interval", v)
+			if err != nil {
+				fmt.Fprintf(stderr, "narwal run: %v\n", err)
+				return 2
+			}
+			healthInterval = d
+			continue
+		}
+		if v, ok := flagValue(args, &i, "--health-timeout", ""); ok {
+			d, err := parseHealthDuration("--health-timeout", v)
+			if err != nil {
+				fmt.Fprintf(stderr, "narwal run: %v\n", err)
+				return 2
+			}
+			healthTimeout = d
+			continue
+		}
+		if v, ok := flagValue(args, &i, "--health-start-period", ""); ok {
+			d, err := parseHealthDuration("--health-start-period", v)
+			if err != nil {
+				fmt.Fprintf(stderr, "narwal run: %v\n", err)
+				return 2
+			}
+			healthStartPeriod = d
+			continue
+		}
+		if v, ok := flagValue(args, &i, "--health-start-interval", ""); ok {
+			d, err := parseHealthDuration("--health-start-interval", v)
+			if err != nil {
+				fmt.Fprintf(stderr, "narwal run: %v\n", err)
+				return 2
+			}
+			healthStartInterv = d
+			continue
+		}
+		if v, ok := flagValue(args, &i, "--health-retries", ""); ok {
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 {
+				fmt.Fprintf(stderr, "narwal run: --health-retries needs a positive number, not %q\n", v)
+				return 2
+			}
+			healthRetries, healthRetriesSet = n, true
+			continue
+		}
 		switch a {
 		case "-d", "--detach":
 			detach = true
 			continue
 		case "--rm":
 			autoRM = true
+			continue
+		case "--no-healthcheck":
+			noHealth = true
 			continue
 		case "--shell":
 			shell = true
@@ -368,6 +433,18 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 	}
 
 	env := imageEnv(cfg.Config.Env, envs)
+	health, err := healthFromFlags(healthSpecFromImage(cfg.Config.Healthcheck),
+		healthCmd, healthCmdSet, healthInterval, healthTimeout, healthStartPeriod, healthStartInterv,
+		healthRetries, healthRetriesSet, noHealth)
+	if err != nil {
+		fmt.Fprintf(stderr, "narwal run: %v\n", err)
+		return 2
+	}
+	var boxHealth *healthSpec
+	if health.enabled() {
+		withDefaults := health.withDefaults()
+		boxHealth = &withDefaults
+	}
 	spec := runSpec{
 		Rootfs:   abs,
 		BoxDir:   dir,
@@ -384,6 +461,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		Userns:   userns,
 		Seccomp:  seccomp,
 		Labels:   labels,
+		Health:   boxHealth,
 	}
 	if err := writeSpec(dir, spec); err != nil {
 		fmt.Fprintf(stderr, "narwal run: %v\n", err)

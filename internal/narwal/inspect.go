@@ -77,6 +77,7 @@ type inspectImgCfg struct {
 	User         string              `json:"User,omitempty"`
 	ExposedPorts map[string]struct{} `json:"ExposedPorts,omitempty"`
 	Labels       map[string]string   `json:"Labels,omitempty"`
+	Healthcheck  *imageHealthcheck   `json:"Healthcheck,omitempty"`
 }
 
 // runInspect is "narwal inspect NAME|IMAGE".
@@ -197,6 +198,7 @@ func inspectOneImage(r ref) (inspectImage, bool) {
 			User         string              `json:"User"`
 			ExposedPorts map[string]struct{} `json:"ExposedPorts"`
 			Labels       map[string]string   `json:"Labels"`
+			Healthcheck  *imageHealthcheck   `json:"Healthcheck"`
 		} `json:"config"`
 	}
 	if err := json.Unmarshal(cfgBytes, &cfg); err != nil {
@@ -223,6 +225,7 @@ func inspectOneImage(r ref) (inspectImage, bool) {
 			User:         cfg.Config.User,
 			ExposedPorts: cfg.Config.ExposedPorts,
 			Labels:       cfg.Config.Labels,
+			Healthcheck:  cfg.Config.Healthcheck,
 		},
 		RootFS: map[string]any{"Type": "layers", "Layers": []string{}},
 	}, true

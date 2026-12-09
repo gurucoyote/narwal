@@ -123,6 +123,9 @@ type imageConfig struct {
 		// in the image, and "inspect" is where an agent looks for them.
 		ExposedPorts map[string]struct{} `json:"ExposedPorts,omitempty"`
 		Labels       map[string]string   `json:"Labels,omitempty"`
+		// Healthcheck is the image's own check; a box inherits it unless a
+		// flag or a compose entry replaces it.
+		Healthcheck *imageHealthcheck `json:"Healthcheck,omitempty"`
 	} `json:"config"`
 	Author string `json:"author,omitempty"`
 	RootFS struct {
