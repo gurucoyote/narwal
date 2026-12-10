@@ -1,7 +1,6 @@
 package wslrun
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,21 +33,19 @@ func TestTranslate(t *testing.T) {
 // TestInteractiveRefused: -it would hang without a terminal, so it is named as a
 // limit instead of being tried.
 func TestInteractiveRefused(t *testing.T) {
-	var errb bytes.Buffer
+	// A terminal the caller does not have cannot be handed down: without a
+	// console on stdin the call stops in docker's words and with docker's exit
+	// code, instead of handing over a terminal nobody is on.
 	f, err := os.CreateTemp(t.TempDir(), "err")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	errb.Reset()
-	_ = errb
-	code := Run("narwal", []string{"run", "-it", "alpine"}, nil, f, f)
-	if code != 2 {
-		t.Fatalf("exit %d, want 2 for -it", code)
+	if code := Run("narwal", []string{"run", "-it", "alpine"}, nil, f, f); code != 1 {
+		t.Fatalf("exit %d, want 1 for -it without a terminal", code)
 	}
-	f.Close()
 	data, _ := os.ReadFile(f.Name())
-	if !strings.Contains(string(data), "needs a terminal") {
+	if !strings.Contains(string(data), "the input device is not a TTY") {
 		t.Fatalf("the limit is not named: %q", data)
 	}
 }
@@ -134,16 +131,45 @@ func TestDistributionWithoutNarwal(t *testing.T) {
 	}
 }
 
-// TestBuildTagIsNoTerminalFlag: in build, -t names the tag. A first version
-// looked at every "-t" and refused "narwal build -t x" with the terminal
-// sentence, which is how a Windows build could never name an image
-// (measured 07.12.2026).
-func TestBuildTagIsNoTerminalFlag(t *testing.T) {
-	if code, refused := refuseInteractive("narwal", []string{"build", "-t", "probe-img", `C:\\ctx`}, os.Stderr); refused {
-		t.Fatalf("build -t was refused with exit %d", code)
+// TestTerminalFlags: in build, -t names the tag; in run and exec it asks for a
+// terminal. Without one on stdin that is refused with docker's sentence and exit
+// 1, because a terminal nobody is on hangs the program instead of helping it.
+func TestTerminalFlags(t *testing.T) {
+	if wantsTTY([]string{"build", "-t", "probe-img", `C:\\ctx`}) {
+		t.Fatal("build -t is a tag, not a terminal")
 	}
-	if _, refused := refuseInteractive("narwal", []string{"run", "-it", "alpine"}, os.Stderr); !refused {
-		t.Fatal("run -it was not refused")
+	for _, a := range [][]string{
+		{"run", "-it", "alpine"},
+		{"run", "-t", "alpine"},
+		{"run", "-ti", "alpine"},
+		{"exec", "--tty", "box", "sh"},
+	} {
+		if !wantsTTY(a) {
+			t.Fatalf("%v: wantsTTY = false", a)
+		}
+	}
+	if wantsTTY([]string{"ps"}) || wantsTTY([]string{"run", "alpine"}) {
+		t.Fatal("a call without -t asked for a terminal")
+	}
+
+	// A pipe is no terminal, so the call stops before it reaches wsl.exe.
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	log, err := os.CreateTemp(t.TempDir(), "err.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	if code := Run("narwal", []string{"run", "-it", "alpine"}, r, log, log); code != 1 {
+		t.Fatalf("pipe on stdin: exit %d, want 1", code)
+	}
+	data, _ := os.ReadFile(log.Name())
+	if !strings.Contains(string(data), "the input device is not a TTY") {
+		t.Fatalf("unclear message: %q", data)
 	}
 }
 

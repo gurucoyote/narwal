@@ -1726,3 +1726,33 @@ Fallstrick auf dem Weg: der Vorab-Blick mit `*yaml.Node` kann einen Skalar nicht
 aufnehmen ("cannot unmarshal !!bool `true` into yaml.Node"); der Fehler wurde
 verschluckt und die Pruefung lief nie. Die tty-Ablehnung sitzt jetzt nach dem
 Decode im typisierten Struct (TestComposeRefusesTty).
+
+## Windows: -t kommt durch wsl.exe (10.12.2026)
+
+Gebaut: `GOOS=windows GOARCH=amd64 go build -o narwal.exe ./cmd/narwal`, in einer
+echten Konsole gestartet (`cmd /c start /wait run.bat`), `AKMESH_WSL_DISTRO=alpine`
+(dort liegt kein /bin/narwal, die Weiterreichung ist trotzdem sichtbar).
+
+    narwal.exe exec -t box sh            (Konsole auf stdin)
+      -> narwal: alpine has no /bin/narwal; it is not the narwal distribution
+         exit=1        (erreicht WSL, keine Ablehnung mehr)
+
+    echo x | narwal.exe exec -t box sh
+      -> narwal: -t needs a terminal on stdin: the input device is not a TTY
+         exit=1
+
+    narwal.exe exec box sh               (ohne -t)
+      -> dieselbe WSL-Meldung, exit=1
+
+    narwal.exe exec -t box sh < nul      (NUL ist ein Zeichengeraet)
+      -> dieselbe WSL-Meldung, exit=1    (interactive() sagt ja, wie auf Linux)
+
+Der Transport selbst war am 09.12.2026 gemessen (Probe mit denselben Argumenten:
+Konsolen-Handles durchgereicht -> test -t 0 ja, test -t 1 ja, /dev/tty offen;
+Rohre -> nein). Zusammen: ohne decodeWriter erreicht die Konsole wsl.exe, und
+wsl.exe gibt der Distribution ein Terminal.
+
+UNGEMESSEN: der ganze Weg mit einer registrierten narwal-Distribution
+(`narwal wsl-init` legt sie an - ein Registrierungseintrag und eine Platte auf
+dem Windows-Host, deshalb nicht ohne Freigabe gemacht). Bis dahin sagt wslrun
+ehrlich, dass die Distribution fehlt.

@@ -40,8 +40,12 @@ func interactive(stdin *os.File) bool {
 // Run hands `narwal <args>` to /bin/narwal in the distribution and returns the
 // exit code the Linux side ended with.
 func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int {
-	if code, refused := refuseInteractive(cmd, args, stderr); refused {
-		return code
+	tty := wantsTTY(args)
+	if tty && !interactive(stdin) {
+		// A terminal nobody is on hangs the program instead of helping it:
+		// docker's sentence, and the same exit code as on Linux.
+		fmt.Fprintf(stderr, "%s: -t needs a terminal on stdin: the input device is not a TTY\n", cmd)
+		return 1
 	}
 	if err := wsl.Available(); err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", cmd, err)
@@ -63,6 +67,13 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 	argv := []string{"/bin/narwal"}
 	for _, a := range args {
 		argv = append(argv, translate(a, distro))
+	}
+	if tty {
+		// The console handles have to reach wsl.exe unchanged: its decode writer
+		// in between makes stdout a pipe, and wsl.exe then gives the distribution
+		// pipes instead of a terminal (measured 09.12.2026). The terminal itself
+		// lives in the distribution, so nothing else here has to know about it.
+		return wsl.RunTTY(distro, "root", argv, stdin, stdout, stderr)
 	}
 	return wsl.Run(distro, "root", argv, stdin, stdout, stderr)
 }
@@ -105,32 +116,19 @@ func driveLetters(args []string) []byte {
 	return out
 }
 
-// refuseInteractive stops -it and its spellings with a sentence instead of a hang.
-// wsl.exe only hands a terminal to the Linux side when the caller has a console;
-// what narwal does with a pty there is not measured yet (acmesh-4uu2).
-//
-// Only the commands that allocate a terminal are looked at: in build, -t names
-// the tag, and a first version refused "narwal build -t x" with the terminal
-// sentence (measured 07.12.2026).
-func refuseInteractive(cmd string, args []string, stderr *os.File) (int, bool) {
+// wantsTTY reports whether the call asks for a terminal. Only run and exec know
+// the flags: in build, -t names the tag, and a first version refused
+// "narwal build -t x" with the terminal sentence (measured 07.12.2026).
+func wantsTTY(args []string) bool {
 	if len(args) == 0 || (args[0] != "run" && args[0] != "exec") {
-		return 0, false
+		return false
 	}
 	for _, a := range args {
 		if a == "-it" || a == "-ti" || a == "--interactive" || a == "-t" || a == "--tty" {
-			fmt.Fprintf(stderr, "%s: %s needs a terminal, and handing one through wsl.exe is not measured yet\n", cmd, a)
-			fmt.Fprintf(stderr, "%s: run the box without %s, or start it inside the distribution: wsl -d %s --exec /bin/narwal\n", cmd, a, distroNameHint())
-			return 2, true
+			return true
 		}
 	}
-	return 0, false
-}
-
-func distroNameHint() string {
-	if name := os.Getenv(DistroEnv); name != "" {
-		return name
-	}
-	return "narwal"
+	return false
 }
 
 // pickDistro resolves the distribution, and offers to create one when there is

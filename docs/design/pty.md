@@ -184,19 +184,27 @@ stdout die Konsolen-Handles sind. Interessant und wichtig: `/dev/tty` ist auch
 ohne tty auf 0/1 offen - wsl.exe legt immer ein pty an; nur die Standard-FDs
 sind dann Rohre. `test -t 0` ist also der ehrliche Test, nicht `/dev/tty`.
 
-Folge fuer `internal/wslrun`:
+Umgesetzt in `internal/wsl` und `internal/wslrun`:
 
-1. Bei `-t` die echten Handles durchreichen: `Stdin` und `Stdout` direkt an
-   `exec.Command`, ohne `decodeWriter` dazwischen, und ohne Zeilenpufferung.
-2. Ohne `decodeWriter` kommt UTF-8 ungefiltert an die Windows-Konsole; die
-   Codepage muss stimmen (`SetConsoleOutputCP(65001)` bzw. `chcp 65001`), sonst
-   erscheinen Umlaute falsch. UNGEMESSEN, ob Windows Terminal das von selbst
-   richtig macht; das ist die naechste kleine Probe.
-3. `-t` ohne Konsole auf stdin (Umleitung, Pipe, Aufruf aus einem Agenten) wird
-   abgelehnt wie auf Linux ("the input device is not a TTY"), sonst haengt das
-   Programm mit einem pty, das niemand liest.
-4. Der Windows-Shim muss sonst nichts wissen: das PTY lebt in der Distribution,
-   die Linux-Seite macht Rohmodus, Groesse und Signale.
+1. `wsl.RunTTY` ist `Run` ohne `decodeWriter`: die echten Handles gehen an
+   `exec.Command`, damit wsl.exe eine Konsole sieht. `Run` selbst behaelt die
+   Dekodierung fuer alle anderen Aufrufe (dort ist die Ausgabe UTF-16 oder
+   UTF-8, je nachdem, ob wsl.exe selbst spricht).
+2. Die Codepage wird bei `-t` auf UTF-8 gesetzt (`SetConsoleOutputCP` und
+   `SetConsoleCP`, `internal/wsl/console_windows.go`), best effort: ohne
+   Dekodierung kaemen Umlaute sonst in der alten Codepage an. UNGEMESSEN bleibt,
+   ob Windows Terminal das auch ohne den Aufruf richtig macht.
+3. `wantsTTY` sieht nur `run` und `exec` an (`build -t` ist ein Tag); ohne
+   Terminal auf stdin kommt Dockers Satz und Exit 1 - dieselbe Regel wie auf
+   Linux.
+4. Der Windows-Shim weiss sonst nichts: das PTY lebt in der Distribution, die
+   Linux-Seite macht Rohmodus, Groesse und Signale.
+
+GEMESSEN 10.12.2026 am gebauten narwal.exe in einer Konsole: `exec -t` wird nicht
+mehr abgelehnt, sondern erreicht WSL (Meldung: keine narwal-Distribution);
+`echo x | narwal.exe exec -t` gibt Dockers Satz mit Exit 1. UNGEMESSEN bleibt der
+ganze Weg mit einer registrierten narwal-Distribution (wsl-init legt einen
+Registrierungseintrag und eine Platte an, das braucht eine Freigabe).
 
 UNGEMESSEN bleibt nur, ob die Weiterreichung durch zwei Schichten (narwal.exe ->
 wsl.exe) unter Windows Terminal genau dasselbe tut wie unter conhost: die Probe

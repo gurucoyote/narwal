@@ -192,12 +192,32 @@ func listOrNone(names []string) string {
 // Run starts a command inside a distribution and hands the three streams through.
 // The exit code is the one the Linux side ended with.
 func Run(distro, user string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	// --exec starts the program itself, with the arguments as they are. The
-	// "--" form would hand the whole line to /bin/sh -c first, which is why a
-	// distribution needs a shell at all; this form needs none.
+	out := newDecodeWriter(stdout)
+	errOut := newDecodeWriter(stderr)
+	code := run(argvOf(distro, user, args), stdin, out, errOut)
+	out.Flush()
+	errOut.Flush()
+	return code
+}
+
+// RunTTY is Run without the decoding in between: the caller's own handles go to
+// wsl.exe unchanged, which is the only thing that keeps them a console - and a
+// console is what makes wsl.exe give the distribution a terminal (measured
+// 09.12.2026: with pipes the box saw a pipe on stdin, with the console handles a
+// tty). The price: wsl.exe's own messages stay UTF-16, so the code page is set
+// to UTF-8 here, best effort.
+func RunTTY(distro, user string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	_ = ensureUTF8Console()
+	return run(argvOf(distro, user, args), stdin, stdout, stderr)
+}
+
+// argvOf is the same call shape for both: --exec starts the program itself, with
+// the arguments as they are. The "--" form would hand the whole line to /bin/sh
+// -c first, which is why a distribution would need a shell at all; this one does
+// not.
+func argvOf(distro, user string, args []string) []string {
 	argv := []string{"-d", distro, "-u", user, "--exec"}
-	argv = append(argv, args...)
-	return run(argv, stdin, stdout, stderr)
+	return append(argv, args...)
 }
 
 func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
