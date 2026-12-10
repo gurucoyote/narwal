@@ -77,18 +77,29 @@ func TestPTYGivesTheProgramATerminal(t *testing.T) {
 }
 
 func TestPTYIsTheTerminalTheProgramSees(t *testing.T) {
-	// The positive test above says a terminal is there; this one says it is
-	// ours and not some leftover from the test runner: the tty of the process,
-	// its fd 0 and /dev/tty all have to be the slave we handed in.
-	out, slavePath := runOnTTYPath(t, "tty; readlink /proc/self/fd/0; readlink /proc/self/fd/2")
-	for _, line := range strings.Split(strings.TrimSpace(out), "\r\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+	// The positive test above says a terminal is there; this one says it is ours
+	// and not some leftover from the test runner: the tty of the process, its fd 0
+	// and /dev/tty all have to be the slave we handed in.
+	//
+	// The parts are separated by a marker instead of a line ending. A pty turns
+	// "\n" into "\r\n" only while OPOST is on, and in CI it was off: the first
+	// v0.5.0 run glued two paths into "/dev/pts/0/dev/pts/0" and the test failed
+	// over a line ending, not over the terminal (measured 10.12.2026).
+	out, slavePath := runOnTTYPath(t, "tty; echo =; readlink /proc/self/fd/0; echo =; readlink /proc/self/fd/2")
+	parts := strings.Split(out, "=")
+	seen := 0
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
 			continue
 		}
-		if line != slavePath {
-			t.Fatalf("the program's terminal is %q, want the slave %q (all output %q)", line, slavePath, out)
+		seen++
+		if part != slavePath {
+			t.Fatalf("the program's terminal is %q, want the slave %q (all output %q)", part, slavePath, out)
 		}
+	}
+	if seen != 3 {
+		t.Fatalf("%d answers arrived, want three (%q)", seen, out)
 	}
 }
 

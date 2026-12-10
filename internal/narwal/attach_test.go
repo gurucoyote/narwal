@@ -241,13 +241,22 @@ func TestConsoleSurvivesAClient(t *testing.T) {
 		t.Fatalf("a second attachment was refused: %v", err)
 	}
 	defer second.Close()
-	if _, err := slave.Write([]byte("mit-anhaenger\n")); err != nil {
-		t.Fatal(err)
+	// Dial returns when the connection is queued, not when the box accepted it, so
+	// the box writes until the new client is on the list.
+	out := make([]byte, len("mit-anhaenger\r\n"))
+	heard := false
+	for i := 0; i < 40 && !heard; i++ {
+		if _, err := slave.Write([]byte("mit-anhaenger\n")); err != nil {
+			t.Fatal(err)
+		}
+		second.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		if _, err := io.ReadFull(second, out); err == nil {
+			heard = true
+			break
+		}
 	}
-	out := make([]byte, len("mit-anhaenger\n"))
-	second.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := io.ReadFull(second, out); err != nil {
-		t.Fatalf("the second client heard nothing: %v", err)
+	if !heard {
+		t.Fatal("the second client heard nothing")
 	}
 }
 
