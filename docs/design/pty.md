@@ -49,11 +49,12 @@ macht. Voraussetzung ist Punkt 3.
 
 ## Was je Befehl entsteht
 
-- `run -t` (Vordergrund): PTY im Aufrufer oeffnen, Slave als 0/1/2 an den
-  Init-Aufruf geben, Master mit stdin/stdout des Aufrufers verbinden, Host
-  roh schalten (mit `defer` zurueck), Groesse setzen und bei SIGWINCH
-  nachziehen. Der Log-Datei weiter mitschreiben (`io.MultiWriter` auf der
-  Master-Leseseite), damit `narwal logs` nicht leer wird.
+- `run -t` (Vordergrund): der Aufrufer oeffnet das Paar NICHT - er schaltet nur
+  sein eigenes Terminal roh, meldet ihm die Groesse ueber ein Rohr und haengt
+  den Init an seine stdio. Der Init oeffnet das pty nach dem Pivot in der Box,
+  gibt den Slave dem Programm mit `Setsid`/`Setctty` und reicht den Master ueber
+  die Rohre an den Aufrufer durch (Begruendung im naechsten Abschnitt).
+
 - `run -d -t`: Docker haelt den Master und macht ihn mit `attach` erreichbar.
   narwal hat kein `attach`; ohne Daemon muesste der Init den Master ueber einen
   Socket im boxDir anbieten. Fuer den ersten Schritt: `-d` und `-t` zusammen mit
@@ -65,6 +66,34 @@ macht. Voraussetzung ist Punkt 3.
 - `-t` ohne echtes Terminal auf stdin (Pipe, Datei, Agent): wie Docker mit
   "the input device is not a TTY" mit Exit 1 ablehnen. Ein pty ohne Leser ist
   ein haengendes Programm, kein Feature.
+
+## Gemessen 10.12.2026: das Terminal gehoert in die Box
+
+Die erste Fassung oeffnete das pty auf dem Host und gab den Slave als 0/1/2 an
+den Init. Ergebnis im Box-Lauf: `test -t 0` ja, `test -t 1` ja,
+`echo hi > /dev/tty` ging, aber `tty` sagte "not a tty" und `ls /dev/pts` fand
+nichts. Zwei Ursachen:
+
+- Der tmpfs auf `/dev` deckt das vorher angelegte `dev/pts`-Verzeichnis zu, der
+  devpts-Mount lief deshalb ins Leere - und der Fehler wurde verworfen
+  ("convenience, not a requirement"). Die Box hatte also gar kein /dev/pts.
+- Selbst mit devpts: eine Box bekommt `newinstance`, sieht also die Knoten der
+  Host-Instanz nicht. Ein Host-pty ist in der Box ein Geraet ohne Namen.
+
+Seitdem gilt: das Paar entsteht nach dem Pivot in der Box, der Init haelt den
+Master und reicht ihn ueber die Rohre durch, die er vom Aufrufer ohnehin hat
+(stdin/stdout mit `io.MultiWriter` auf das Log). Groessen kommen als vier Bytes
+ueber ein drittes Rohr (`ExtraFiles`, fd 3), beim Start und bei jedem SIGWINCH.
+Damit ist `tty` `/dev/pts/0`, `stty size` stimmt, und die Sitzung landet im Log,
+weil der Aufrufer seinen `MultiWriter` behaelt.
+
+Die verworfene Alternative: devpts ohne `newinstance` mounten. Dann sieht die
+Box die Host-ptys - auch die des Aufrufers selbst - und koennte in ein fremdes
+Terminal schreiben. Das ist genau die Isolation, die eine Box verspricht.
+
+Der Umweg ueber SCM_RIGHTS (Master-FD aus der Box heraustragen) waere gleich
+viel Arbeit und haette keinen Vorteil; der Relay ist ausserdem das Stueck, das
+`attach` spaeter braucht, wo das andere Ende ein Socket ist.
 
 ## Fallstricke
 

@@ -141,6 +141,28 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 	}
 	child.Stdout = out
 	child.Stderr = errOut
+	// -t: the program in the box gets a terminal. The pair is opened there, in
+	// the box's own /dev/pts, and the init relays it to the pipes wired above;
+	// here only the caller's terminal and its size matter (narwal-bay). The
+	// control pipe carries resizes down to the init.
+	var tc *ttyControl
+	if spec.Tty && !detach {
+		if !isTerminal(stdin) {
+			fmt.Fprintf(stderr, "narwal run: %v\n", errNoTTY)
+			cleanup()
+			return 1
+		}
+		var ctrlR *os.File
+		tc, ctrlR, err = startTTYControl(stdin)
+		if err != nil {
+			fmt.Fprintf(stderr, "narwal run: no terminal: %v\n", err)
+			cleanup()
+			return 1
+		}
+		child.ExtraFiles = append(child.ExtraFiles, ctrlR)
+		defer ctrlR.Close()
+		defer tc.stop()
+	}
 	cloneFlags := uintptr(unix.CLONE_NEWUSER | unix.CLONE_NEWPID | unix.CLONE_NEWUTS |
 		unix.CLONE_NEWIPC | unix.CLONE_NEWNS)
 	if netMode == "none" || netMode == "boxnet" || netMode == "pasta" {
@@ -172,7 +194,6 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 		cleanup()
 		return 1
 	}
-
 	// The box's network namespace exists now, so the host end of its veth can
 	// be created with the peer placed directly inside it. The box's init waits
 	// for net-ready before configuring eth0.

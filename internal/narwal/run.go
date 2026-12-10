@@ -62,6 +62,9 @@ type runSpec struct {
 	// Labels are the box's own; the API filters on them and a tool finds its
 	// boxes again by them, the way docker's label filter works.
 	Labels map[string]string `json:"labels,omitempty"`
+	// Tty asks for a terminal on the program's stdio. Docker's rule holds: a
+	// detached box keeps none, because nobody would read it.
+	Tty bool `json:"tty,omitempty"`
 }
 
 // runRun parses "narwal run" and starts the box.
@@ -69,6 +72,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 	var (
 		name     string
 		detach   bool
+		tty      bool
 		autoRM   bool
 		shell    bool
 		rootfs   string
@@ -216,6 +220,13 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		case "-d", "--detach":
 			detach = true
 			continue
+		case "-t", "--tty", "-it", "-ti":
+			tty = true
+			continue
+		case "-i", "--interactive":
+			// -i alone changes nothing: a foreground run passes the caller's
+			// stdin through already, which is what docker's -i keeps open.
+			continue
 		case "--rm":
 			autoRM = true
 			continue
@@ -257,6 +268,17 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 	if image == "" && rootfs == "" {
 		fmt.Fprintln(stderr, "narwal run: name an image or pass --rootfs")
 		return 2
+	}
+	// A detached box has no one to read its terminal: the far end would stay
+	// open with nobody on it, the buffer fills and the program stops writing.
+	// Docker gets away with -d -t because its daemon holds that end.
+	if tty && detach {
+		fmt.Fprintln(stderr, "narwal run: -d with -t is not supported: a detached box has no one to read its terminal. Use -t in the foreground, or -d without -t")
+		return 2
+	}
+	if tty && !isTerminal(stdin) {
+		fmt.Fprintf(stderr, "narwal run: -t needs a terminal on stdin: %v\n", errNoTTY)
+		return 1
 	}
 	if netMode != "none" && netMode != "host" && netMode != "boxnet" && netMode != "pasta" {
 		fmt.Fprintf(stderr, "narwal run: --net %q is not supported (none, host, boxnet or pasta)\n", netMode)
@@ -461,6 +483,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		Userns:   userns,
 		Seccomp:  seccomp,
 		Labels:   labels,
+		Tty:      tty,
 		Health:   boxHealth,
 	}
 	if err := writeSpec(dir, spec); err != nil {
@@ -712,15 +735,52 @@ func initBox(args []string, stderr *os.File) int {
 		}
 	}
 
+	// A terminal for the program, opened here and not on the host: /dev/pts in
+	// a box is its own devpts instance, so a pty from outside is a node the box
+	// cannot see - the program gets "not a tty" from ttyname and finds no
+	// /dev/pts/<n> (measured 10.12.2026). The master stays with this init, which
+	// relays it to the pipes the host handed us; fd 3 carries the resizes.
+	var ttyMaster, ttySlave *os.File
+	if spec.Tty && isTerminal(os.Stdin) {
+		master, slavePath, err := openPTY()
+		if err != nil {
+			fmt.Fprintf(stderr, "narwal: init: no terminal: %v\n", err)
+			markExited(exitFile, 125)
+			return 125
+		}
+		slave, err := os.OpenFile(slavePath, os.O_RDWR|syscall.O_NOCTTY, 0)
+		if err != nil {
+			master.Close()
+			fmt.Fprintf(stderr, "narwal: init: %v\n", err)
+			markExited(exitFile, 125)
+			return 125
+		}
+		ttyMaster, ttySlave = master, slave
+	}
+
 	child := exec.Command(spec.Argv[0], spec.Argv[1:]...)
 	child.Env = spec.Env
 	child.Dir = spec.Cwd
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
-	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if ttySlave != nil {
+		// One stream, as docker's -t makes it.
+		child.Stdin, child.Stdout, child.Stderr = ttySlave, ttySlave, ttySlave
+	}
+	// A terminal needs a session leader that owns it, or /dev/tty stays ENXIO
+	// and Ctrl-C never reaches the program. The spec asks for it, the box's own
+	// stdin decides it: a box that was started without a terminal must not
+	// claim one.
+	attr := &syscall.SysProcAttr{}
 	if spec.Userns == "keep-id" && !ids.isRoot() {
 		// The program runs as its own id, the box around it as root: two
 		// namespaces, one host id.
-		attr := keepIDAttr(ids)
+		attr = keepIDAttr(ids)
+	}
+	if ttySlave != nil {
+		attr.Setsid, attr.Setctty, attr.Ctty = true, true, 0
+		child.SysProcAttr = attr
+	} else {
+		// Its own process group, so a stop can signal the whole tree.
 		attr.Setpgid = true
 		child.SysProcAttr = attr
 	}
@@ -731,6 +791,22 @@ func initBox(args []string, stderr *os.File) int {
 	}
 
 	programStarted.Store(true)
+	if ttySlave != nil {
+		// The program owns the slave now. The master is relayed to the pipes
+		// the host gave us; the deferred close drains what the box still wrote
+		// before this init exits.
+		ttySlave.Close()
+		stop := make(chan struct{})
+		relayEnd := make(chan struct{})
+		go func() {
+			ttyRelay(ttyMaster, os.Stdin, os.Stdout, os.NewFile(3, "tty-control"), stop)
+			close(relayEnd)
+		}()
+		defer func() {
+			close(stop)
+			<-relayEnd
+		}()
+	}
 	// The periodic health check runs as a goroutine of this init: it lives
 	// exactly as long as the box, needs no daemon and no timer, and it is
 	// already inside every namespace the probe needs.
@@ -822,7 +898,7 @@ func setupRoot(spec runSpec) error {
 		}
 	}
 
-	for _, d := range []string{"proc", "sys", "dev", "dev/pts", "tmp", "run"} {
+	for _, d := range []string{"proc", "sys", "dev", "tmp", "run"} {
 		if err := ensureDir(newroot, d, 0o755); err != nil {
 			return err
 		}
@@ -866,9 +942,18 @@ func setupRoot(spec runSpec) error {
 			}
 		}
 	}
-	if err := unix.Mount("devpts", filepath.Join(newroot, "dev/pts"), "devpts", unix.MS_NOSUID|unix.MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620"); err != nil {
-		// /dev/pts is convenience, not a requirement.
-		_ = err
+	// /dev/pts comes after the tmpfs on /dev, not before: the tmpfs covers
+	// whatever was there, so a directory created earlier is gone and the mount
+	// below had no target at all - the box had no /dev/pts, and a program with
+	// -t got "not a tty" (measured 10.12.2026). Without this mount the box
+	// cannot open a terminal of its own, and tmux or ssh inside a box have
+	// nowhere to go.
+	ptsDir := filepath.Join(newroot, "dev", "pts")
+	if err := os.MkdirAll(ptsDir, 0o755); err != nil {
+		return fmt.Errorf("mkdir /dev/pts: %w", err)
+	}
+	if err := unix.Mount("devpts", ptsDir, "devpts", unix.MS_NOSUID|unix.MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620"); err != nil {
+		fmt.Fprintf(os.Stderr, "narwal: /dev/pts not mounted: %v\n", err)
 	}
 	os.Symlink("pts/ptmx", filepath.Join(newroot, "dev", "ptmx"))
 	// /dev/shm is a tmpfs on every normal system and an image carries the

@@ -1597,3 +1597,52 @@ Der Strom liefert, in dieser Reihenfolge:
     health_status: unhealthy  | hev
 
 Mit Filter erscheinen nur diese Zeilen (kein create/start dazwischen), ohne Filter kommen create und start vorweg. Beim Verbinden wird der Stand bestehender Boxen nicht nachgereicht - erst der naechste Wechsel; eine zwischen zwei Polls gestartete Box meldet ihren ersten Stand. Eine Box ohne health.json erzeugt keine health_status-Zeile (Test healthFlips).
+
+## PTY: run -t in der Box (10.12.2026)
+
+Der Aufrufer hatte ein echtes Terminal (pty.fork aus Python), die Box lief mit
+`alpine:3.20`. Commands und Ausgaben:
+
+    python3 - <<'PY'  # pty.fork, dann os.execv("./bin/narwal", [... "-t" ...])
+    narwal run --name pty4 -t alpine:3.20 sh
+
+Erste Fassung mit dem pty auf dem Host: `test -t 0` sagte ja, `test -t 1` ja,
+`echo hi > /dev/tty` ging, aber `tty` sagte "not a tty" und `ls /dev/pts` fand
+nichts. Ursache: der tmpfs auf /dev deckt das Verzeichnis dev/pts zu, der
+devpts-Mount lief deshalb ins Leere (`/dev/pts not mounted` blieb stumm, weil
+der Fehler verworfen wurde). Ein pty vom Host ist ausserdem ein Knoten der
+Host-Instanz und in der Box nicht sichtbar.
+
+Zweite Fassung, pty in der Box geoeffnet, Init reicht es ueber die Rohre durch:
+
+    stdin-tty
+    stdout-tty
+    /dev/pts/0
+    0     ptmx
+    hi
+    ctty-ok
+    24 80
+
+    # Eingabe ueber das Terminal
+    echo hallo-aus-der-box  ->  hallo-aus-der-box
+
+    # Groesse folgt dem Aufrufer
+    stty size  ->  30 100   (pty auf 30x100 gesetzt)
+    stty size  ->  45 140   (danach auf 45x140 gesetzt, ohne Neustart)
+
+    # Strg-C
+    sleep 30, dann 0x03  ->  ^C, Shell-Prompt zurueck, narwal lief weiter;
+    echo noch-da  ->  noch-da
+
+    # Sitzung im Log
+    narwal logs pty4  ->  "30 100\r\n/ # echo hallo-aus-der-box\r\n..."
+
+    # Gegenproben
+    narwal run --name ptyx -d -t alpine:3.20 sh -c true
+      -> narwal run: -d with -t is not supported: a detached box has no one to
+         read its terminal. Use -t in the foreground, or -d without -t   rc=2
+    narwal run -t alpine:3.20 sh -c true </dev/null
+      -> narwal run: -t needs a terminal on stdin: the input device is not a
+         TTY   rc=1
+    narwal run --name pty6 alpine:3.20 sh -c 'test -t 0 || echo stdin-pipe-ok'
+      -> stdin-pipe-ok   rc=0   (ohne -t unveraendert)

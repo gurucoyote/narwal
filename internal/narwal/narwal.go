@@ -92,6 +92,9 @@ Windows (WSL):
 Flags of run:
   --name NAME          name the box (default: generated)
   -d, --detach         start and return instead of waiting
+  -t, --tty            give the program a terminal; needs a terminal on stdin
+                       and the foreground (-d with -t is refused)
+  -i, --interactive    keep stdin open (a foreground run does that anyway)
   --rm                 remove the box when it exits
   -v SRC:DST[:ro]      bind mount SRC from the host at DST in the box (repeatable)
   -e KEY=VALUE         set an environment variable (repeatable)
