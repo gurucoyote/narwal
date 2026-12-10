@@ -235,3 +235,46 @@ nicht gemessen.
 - `narwal exec -t NAME sh` in einer laufenden Box: dasselbe.
 - Gegenprobe ohne `-t`: unveraendert kein TTY, `narwal logs` unveraendert.
 - `-t` mit Pipe auf stdin: Exit 1 mit Dockers Satz.
+
+## attach: gebaut 10.12.2026
+
+`narwal attach NAME` haengt das eigene Terminal an eine laufende Box, die mit
+`-d -t` gestartet wurde. Der Bau folgt kern (Rust, `/root/3rd/kern`,
+`crates/kern-cli/src/attach.rs`) und podman (`/root/3rd/podman`, das Dockers
+Satz aus `moby/term` nimmt), nicht einer eigenen Erfindung:
+
+- Der Host legt den Unix-Socket `<boxDir>/console.sock` an und reicht ihn dem
+  Init als fd 3 durch. Der Ticket-Vorschlag, im Innern ueber einen Verzeichnis-fd
+  zu binden, entfaellt damit: ein Unix-Socket ist eine Datei, der Namensraum
+  spielt keine Rolle, und der Pfad, den der Client waehlt, gehoert ohnehin narwal.
+- Der Init nimmt an, haelt den pty-Master (schon seit `run -t`) und schickt alles,
+  was das Programm schreibt, an das Log UND an jeden Anhaenger. `narwal logs`
+  bleibt der Bericht, auch ohne Anhaenger.
+- Ein Kanal, ein Format in Richtung Box: Typ 0 ist Tippen (16 Bit Laenge, dann
+  Bytes), Typ 1 ist die Groesse (4 Byte, rows dann cols). Die Gegenrichtung ist
+  der rohe Terminalstrom, wie Dockers tty. Zwei getrennte Rohre waeren mehr
+  Arbeit und keine bessere Sache.
+- Mehrere Anhaenger sind erlaubt (kern: bis 16, docker: beliebig viele); alle
+  sehen dieselbe Ausgabe, ihr Tippen landet auf demselben Terminal.
+- Der Socket prueft die Peer-UID (SO_PEERCRED, wie kern): der 0600-Socket in
+  einem 0700-Verzeichnis ist die erste Sperre, nicht die einzige.
+- Abloesen mit Strg-P Strg-Q gibt Dockers Wortlaut aus ("read escape sequence",
+  aus `moby/term`, EscapeError) und endet mit 1 - von kern an Docker 29.1.3
+  gemessen. Endet die Box waehrend des Anhaengens, endet attach mit dem Code der
+  Box (Docker-Verhalten).
+- Der Socket geht mit dem Prozess: ein sauber endender Init raeumt ihn per
+  Unlinkat durch einen vor dem Pivot geoeffneten Verzeichnis-fd weg. Ein per
+  stop getoeteter Init schafft das nicht (kern hat dasselbe gemessen und nimmt
+  einen Broker, der den Supervisor ueberlebt); hier raeumt `stop` auf, weil dort
+  der Host noch lebt. Ohne das faende ein Neustart einen toten Socket.
+
+Was attach nicht tut, und das sagt es auch:
+
+- Eine Box ohne `-t` hat kein Terminal; ihre Ausgabe steht schon im Log, und
+  Docker wuerde hier genau diesen Strom zeigen. Satz statt stiller Fehlschlag.
+- Eine Box, die im Vordergrund mit `-t` laeuft, hat ein Terminal, aber der
+  startende narwal haelt es; ein zweiter Leser waere eine Luege.
+- `-d -i` ohne `-t` (stdin offen halten, Anhaengen ohne Terminal) ist der
+  feinere Schnitt, den kern macht: dort haengt attach am stdin und liest die
+  Ausgabe aus dem Log. narwal nicht - ein Ticket dafuer ist der naechste Schritt,
+  nicht stillschweigend "geht nicht".

@@ -145,6 +145,9 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 	// the box's own /dev/pts, and the init relays it to the pipes wired above;
 	// here only the caller's terminal and its size matter (narwal-bay). The
 	// control pipe carries resizes down to the init.
+	// A foreground -t carries the caller's terminal and its resizes through fd 3.
+	// A detached -t has no terminal here: it gets a socket at the same place, and
+	// the caller's terminal comes later, through "narwal attach" (narwal-zlq).
 	var tc *ttyControl
 	if spec.Tty && !detach {
 		if !isTerminal(stdin) {
@@ -162,6 +165,16 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 		child.ExtraFiles = append(child.ExtraFiles, ctrlR)
 		defer ctrlR.Close()
 		defer tc.stop()
+	}
+	if spec.Tty && detach {
+		ln, err := listenConsole(dir)
+		if err != nil {
+			fmt.Fprintf(stderr, "narwal: no console socket: %v\n", err)
+			cleanup()
+			return 1
+		}
+		child.ExtraFiles = append(child.ExtraFiles, ln)
+		defer ln.Close()
 	}
 	cloneFlags := uintptr(unix.CLONE_NEWUSER | unix.CLONE_NEWPID | unix.CLONE_NEWUTS |
 		unix.CLONE_NEWIPC | unix.CLONE_NEWNS)

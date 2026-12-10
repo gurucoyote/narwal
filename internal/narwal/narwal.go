@@ -69,6 +69,8 @@ Commands:
   cache ls | prune [MiB]
                        show or prune the build cache
   rmi IMAGE            remove an image from the store
+  attach NAME          put your terminal on a running box's terminal
+                       (with Ctrl-P Ctrl-Q you let go, the box keeps running)
   logs NAME            print a box's output
   stop NAME            stop a box
   rm NAME              stop and forget a box
@@ -92,8 +94,8 @@ Windows (WSL):
 Flags of run:
   --name NAME          name the box (default: generated)
   -d, --detach         start and return instead of waiting
-  -t, --tty            give the program a terminal; needs a terminal on stdin
-                       and the foreground (-d with -t is refused)
+  -t, --tty            give the program a terminal; in the foreground it needs
+                       a terminal on stdin, with -d attach reaches it later
   -i, --interactive    keep stdin open (a foreground run does that anyway)
   --rm                 remove the box when it exits
   -v SRC:DST[:ro]      bind mount SRC from the host at DST in the box (repeatable)
@@ -173,6 +175,7 @@ var commandHelp = map[string]string{
 		"  (docs/design/docker-api.md). One command, one socket, no daemon.",
 	"cp":       "usage: narwal cp SRC DST",
 	"exec":     "usage: narwal exec [-i] [-e K=V] [-u USER] NAME CMD [ARGS...]",
+	"attach":   "usage: narwal attach NAME    (detach with Ctrl-P Ctrl-Q)",
 	"logs":     "usage: narwal logs NAME",
 	"stop":     "usage: narwal stop [-f] NAME...",
 	"rm":       "usage: narwal rm [-f] [-v] NAME...",
@@ -286,6 +289,8 @@ func Run(cmd string, args []string, stdin *os.File, stdout, stderr *os.File) int
 		return runRmi(args[1:], stdout, stderr)
 	case "build":
 		return runBuild(args[1:], stdin, stdout, stderr)
+	case "attach":
+		return runAttach(args[1:], stdin, stdout, stderr)
 	case "exec":
 		return runExec(rest, stdin, stdout, stderr)
 	case "net-init":

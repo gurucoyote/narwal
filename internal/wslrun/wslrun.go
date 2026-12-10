@@ -120,7 +120,15 @@ func driveLetters(args []string) []byte {
 // the flags: in build, -t names the tag, and a first version refused
 // "narwal build -t x" with the terminal sentence (measured 07.12.2026).
 func wantsTTY(args []string) bool {
-	if len(args) == 0 || (args[0] != "run" && args[0] != "exec") {
+	if len(args) == 0 {
+		return false
+	}
+	// attach has no -t: it is a terminal by definition, and a pipe on stdin would
+	// be a stream nobody types into.
+	if args[0] == "attach" {
+		return true
+	}
+	if args[0] != "run" && args[0] != "exec" {
 		return false
 	}
 	for _, a := range args {

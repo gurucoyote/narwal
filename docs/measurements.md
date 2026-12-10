@@ -1756,3 +1756,33 @@ UNGEMESSEN: der ganze Weg mit einer registrierten narwal-Distribution
 (`narwal wsl-init` legt sie an - ein Registrierungseintrag und eine Platte auf
 dem Windows-Host, deshalb nicht ohne Freigabe gemacht). Bis dahin sagt wslrun
 ehrlich, dass die Distribution fehlt.
+
+## attach: ein Terminal an eine laufende Box (10.12.2026)
+
+Boxen: `narwal run -d -t --name m1 alpine:3.20 sh -c 'exec sh'`, Bedienung ueber
+ein echtes Terminal (python `pty.fork`, TIOCSWINSZ).
+
+    narwal attach m1
+      -> Prompt da, "stty size" 30 100, nach Resize 44 132 ohne Neustart
+      -> Tippen kommt an, Strg-C toetet nur das sleep, die Box lebt
+    Strg-P Strg-Q
+      -> "read escape sequence", Exit 1, Box laeuft weiter
+    narwal logs m1
+      -> die ganze Sitzung steht im Log
+
+    zwei Anhaenger gleichzeitig
+      -> A tippt "echo von-A", B tippt "echo von-B": beide sehen beides
+    attach auf eine Box mit `sh -c 'sleep 2; exit 7'`
+      -> attach endet mit 7
+    narwal stop m1
+      -> console.sock ist danach weg (vorher vorhanden)
+
+Ablehnungen (gemessen):
+    attach auf eine gestoppte Box   -> "is not running: start it first", Exit 1
+    attach auf eine Box ohne -t     -> "has no terminal: ... its output is already
+                                       in narwal logs nt1", Exit 1
+    attach auf eine Box, die im Vordergrund mit -t laeuft
+                                    -> "has a terminal, but the narwal that started
+                                       it holds it", Exit 1
+    attach ohne Namen               -> "name a box", Exit 2
+    attach mit Pipe auf stdin       -> "the input device is not a TTY", Exit 1

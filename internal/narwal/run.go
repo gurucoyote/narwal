@@ -5,6 +5,7 @@ package narwal
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -269,14 +270,11 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		fmt.Fprintln(stderr, "narwal run: name an image or pass --rootfs")
 		return 2
 	}
-	// A detached box has no one to read its terminal: the far end would stay
-	// open with nobody on it, the buffer fills and the program stops writing.
-	// Docker gets away with -d -t because its daemon holds that end.
-	if tty && detach {
-		fmt.Fprintln(stderr, "narwal run: -d with -t is not supported: a detached box has no one to read its terminal. Use -t in the foreground, or -d without -t")
-		return 2
-	}
-	if tty && !isTerminal(stdin) {
+	// -d -t is allowed since attach exists: the init holds the master and offers
+	// it on a socket in the box directory, so a reader can come later. What is
+	// still refused is -t without any terminal at all on this side: that is not a
+	// detached box, that is a pipe being told it is a terminal.
+	if tty && !detach && !isTerminal(stdin) {
 		fmt.Fprintf(stderr, "narwal run: -t needs a terminal on stdin: %v\n", errNoTTY)
 		return 1
 	}
@@ -645,6 +643,16 @@ func initBox(args []string, stderr *os.File) int {
 	// The box directory is opened here, before the pivot, because afterwards
 	// the host path is gone; openat and renameat keep the writes atomic through
 	// the fd that survives the pivot.
+	// The console socket is removed through this handle when the box ends: the
+	// path in the box directory is gone after the pivot, the fd is not.
+	consoleDirFD := -1
+	if spec.Tty {
+		if fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0); err == nil {
+			consoleDirFD = fd
+			defer unix.Close(consoleDirFD)
+			defer unix.Unlinkat(consoleDirFD, consoleSock, 0)
+		}
+	}
 	healthFD := -1
 	if spec.Health.enabled() {
 		if fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0); err == nil {
@@ -741,7 +749,8 @@ func initBox(args []string, stderr *os.File) int {
 	// /dev/pts/<n> (measured 10.12.2026). The master stays with this init, which
 	// relays it to the pipes the host handed us; fd 3 carries the resizes.
 	var ttyMaster, ttySlave *os.File
-	if spec.Tty && isTerminal(os.Stdin) {
+	var consoleLn net.Listener
+	if spec.Tty {
 		master, slavePath, err := openPTY()
 		if err != nil {
 			fmt.Fprintf(stderr, "narwal: init: no terminal: %v\n", err)
@@ -756,6 +765,21 @@ func initBox(args []string, stderr *os.File) int {
 			return 125
 		}
 		ttyMaster, ttySlave = master, slave
+	}
+
+	// Detached with -t: there is no terminal on this side, so the master is
+	// offered on the socket the host handed us as fd 3. A box whose own stdin is
+	// a terminal keeps the simpler path - its caller is the reader.
+	if spec.Tty && !isTerminal(os.Stdin) {
+		f := os.NewFile(3, "console")
+		ln, err := consoleListener(f)
+		f.Close()
+		if err != nil {
+			fmt.Fprintf(stderr, "narwal: init: no console socket: %v\n", err)
+			markExited(exitFile, 125)
+			return 125
+		}
+		consoleLn = ln
 	}
 
 	child := exec.Command(spec.Argv[0], spec.Argv[1:]...)
@@ -799,7 +823,12 @@ func initBox(args []string, stderr *os.File) int {
 		stop := make(chan struct{})
 		relayEnd := make(chan struct{})
 		go func() {
-			ttyRelay(ttyMaster, os.Stdin, os.Stdout, os.NewFile(3, "tty-control"), stop)
+			if consoleLn != nil {
+				// Nobody is there yet; the log is, and the client comes later.
+				ttyRelayConsole(ttyMaster, os.Stdout, consoleLn, stop)
+			} else {
+				ttyRelay(ttyMaster, os.Stdin, os.Stdout, os.NewFile(3, "tty-control"), stop)
+			}
 			close(relayEnd)
 		}()
 		defer func() {

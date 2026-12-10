@@ -429,6 +429,12 @@ func stopOne(name string, stdout, stderr *os.File, remove bool) int {
 		fmt.Fprintf(stderr, "narwal: %v\n", err)
 		return 1
 	}
+	// A box that is stopped is killed, and a killed init never reaches its own
+	// cleanup: the console socket stays in the box directory (kern measured the
+	// same and gave the job to a helper that outlives the supervisor; here the
+	// host is still there, so it takes it). Without this a restart finds a stale
+	// socket, and attach to a stopped box finds one that answers nobody.
+	_ = os.Remove(filepath.Join(dir, consoleSock))
 	if remove {
 		if err := os.RemoveAll(dir); err != nil {
 			fmt.Fprintf(stderr, "narwal rm: %v\n", err)
