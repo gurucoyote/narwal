@@ -203,9 +203,15 @@ Umgesetzt in `internal/wsl` und `internal/wslrun`:
 
 GEMESSEN 10.12.2026 am gebauten narwal.exe in einer Konsole: `exec -t` wird nicht
 mehr abgelehnt, sondern erreicht WSL (Meldung: keine narwal-Distribution);
-`echo x | narwal.exe exec -t` gibt Dockers Satz mit Exit 1. UNGEMESSEN bleibt der
-ganze Weg mit einer registrierten narwal-Distribution (wsl-init legt einen
-Registrierungseintrag und eine Platte an, das braucht eine Freigabe).
+`echo x | narwal.exe exec -t` gibt Dockers Satz mit Exit 1.
+
+EBENFALLS GEMESSEN, 10.12.2026, mit einer registrierten Distribution
+(`wsl-init --name narwal`, mit Freigabe angelegt): `run -t` in der Box sieht
+stdin und stdout als tty, `/dev/pts/0`, Groesse 37x133 wie das Windows-Fenster;
+`run -d -t` bleibt oben; `attach` in einem Konsolenfenster nimmt Tasten an
+(`stty size` -> 37x133, `echo` -> Ausgabe), Strg-P Strg-Q loest ab und die Box
+laeuft weiter; `exec -t` gibt ein zweites pty (`/dev/pts/1`) in derselben Groesse.
+Damit ist der Windows-Weg von der Konsole bis in die Box geschlossen.
 
 UNGEMESSEN bleibt nur, ob die Weiterreichung durch zwei Schichten (narwal.exe ->
 wsl.exe) unter Windows Terminal genau dasselbe tut wie unter conhost: die Probe

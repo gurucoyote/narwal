@@ -1830,3 +1830,38 @@ Voller Rohmodus waere falsch: der Anhaenger tippte blind.
 
 Ohne `stdin_open` daneben, weil ein Terminal den stdin mitbringt (`Stdin:
 StdinOpen || Tty`).
+
+## Windows von Ende zu Ende: run -t, attach, exec -t (10.12.2026)
+
+Auf dem Windows-Host angelegt (mit Freigabe, das ist der einzige Schritt, der dort
+Zustand anlegt): `narwal.exe wsl-init --name narwal --tar narwal-wsl.tgz` -> "narwal
+is ready", `wsl -l -v` zeigt `narwal Stopped 2`, `/bin/narwal version` sagt
+`narwal dev`. Image im Store: `wsl -d narwal -u root --exec /bin/narwal pull
+alpine:3.20` -> 7,8 MB (narwal laeuft dort als root, weil Boxen root brauchen).
+
+Gemessen, jedes Mal in einer echten Windows-Konsole (`cmd /c start /wait`, Ausgabe
+in eine Datei; stdin bleibt die Konsole, damit -t die ehrliche Bedingung prueft):
+
+    narwal.exe run -t --name w1 alpine:3.20 sh -c "test -t 0 && echo stdin-tty; \
+      test -t 1 && echo stdout-tty; tty; stty size; echo fertig"
+      -> stdin-tty / stdout-tty / /dev/pts/0 / 37 133 / fertig, exit 0
+
+    narwal.exe run -d -t --name w2 alpine:3.20 sh -c "exec sh"    -> w2, exit 0
+    narwal.exe ps                                                 -> w2 Up
+
+    echo x | narwal.exe attach w2
+      -> "narwal: -t needs a terminal on stdin: the input device is not a TTY", exit 1
+
+    narwal.exe attach w2 in einem Konsolenfenster, Tasten per AppActivate+SendKeys:
+      "stty size"                -> 37 133
+      "echo hallo-von-windows"   -> hallo-von-windows
+      Strg-P Strg-Q              -> attach exit 1, Box laeuft weiter
+      narwal logs w2             -> / # stty size / 37 133 / echo hallo-von-windows
+
+    narwal.exe exec -t w2 sh -c "test -t 0 && echo stdin-tty; tty; stty size"
+      -> stdin-tty / /dev/pts/1 / 37 133, exit 0
+
+Damit ist die Kette geschlossen: die Windows-Konsole erreicht wsl.exe unveraendert
+(decodeWriter ist bei -t aus), wsl.exe gibt der Distribution ein Terminal, das
+Linux-narwal oeffnet das pty in der Box, und die Groesse (37x133) ist die des
+Windows-Fensters, nicht ein Standardwert.
