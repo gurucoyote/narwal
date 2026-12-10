@@ -364,6 +364,10 @@ func (ctx *composeRun) startService(name string, force, noBuild bool, stdout, st
 		Rootfs: filepath.Join(imgDir, "rootfs"), BoxDir: dir, Argv: argv, Env: env, Cwd: cwd,
 		Hostname: host, Mounts: mounts, Net: "boxnet", NetName: netName, NetIP: netIP, Ports: ports,
 		User: svc.User, Labels: composeLabels(ctx.project, name, svc), Health: boxHealth,
+		// stdin_open: true is docker's OpenStdin - the service's stdin stays open,
+		// so "narwal attach" can type into it. Without it the box's stdin is
+		// /dev/null, which is what a detached service wants.
+		Stdin: svc.StdinOpen,
 	}
 	b, err := json.Marshal(spec)
 	if err != nil {

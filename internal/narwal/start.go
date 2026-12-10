@@ -166,7 +166,7 @@ func launch(dir, name, image, netMode string, argv []string, detach, autoRM bool
 		defer ctrlR.Close()
 		defer tc.stop()
 	}
-	if spec.Tty && detach {
+	if detach && (spec.Tty || spec.Stdin) {
 		ln, err := listenConsole(dir)
 		if err != nil {
 			fmt.Fprintf(stderr, "narwal: no console socket: %v\n", err)

@@ -63,10 +63,12 @@ Programm-Schreibaufruf blockiert. Eine interaktive Box gibt es über
 `narwal run -t`; ein Terminal an eine laufende Box zu hängen fehlt noch
 (narwal-zlq).
 
-`stdin_open` wird angenommen und ändert nichts: eine abgekoppelte Box läuft mit
-/dev/null auf stdin, genau wie bei dockers compose. Der Wert steht im Struct,
-damit die Datei nichts Unbekanntes enthält, und im Log der Box sieht man das
-Ergebnis (`test -t 0` sagt nein).
+`stdin_open: true` ist dockers OpenStdin und heißt bei narwal dasselbe wie
+`-d -i`: der Dienst bekommt eine offene Pipe auf stdin, und `narwal attach`
+tippt hinein (die Ausgabe liest attach aus dem Log). Ohne den Schalter läuft
+eine abgekoppelte Box mit /dev/null auf stdin, wie bei docker. Gemessen
+10.12.2026: Dienst mit `stdin_open: true`, attach schickt eine Zeile, die Box
+antwortet `got:zeile`, und die Zeile steht im Log.
 
 ## Regel
 

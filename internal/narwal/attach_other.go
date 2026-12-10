@@ -21,7 +21,7 @@ func runAttach(args []string, stdin, stdout, stderr *os.File) int {
 // distribution (internal/wslrun), and there it runs the Linux binary. The
 // function exists so the package builds, and it says what is missing instead of
 // failing in some way.
-func attachClient(conn net.Conn, dir string, stdin, stdout, stderr *os.File) int {
+func attachClient(conn net.Conn, dir string, tty bool, stdin, stdout, stderr *os.File) int {
 	fmt.Fprintln(stderr, "narwal attach: no attach on this build; inside the distribution the Linux narwal does it")
 	return 1
 }

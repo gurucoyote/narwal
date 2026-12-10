@@ -96,7 +96,8 @@ Flags of run:
   -d, --detach         start and return instead of waiting
   -t, --tty            give the program a terminal; in the foreground it needs
                        a terminal on stdin, with -d attach reaches it later
-  -i, --interactive    keep stdin open (a foreground run does that anyway)
+  -i, --interactive    keep the program's stdin open after a detached start, so
+                       "narwal attach" can type into it (docker's OpenStdin)
   --rm                 remove the box when it exits
   -v SRC:DST[:ro]      bind mount SRC from the host at DST in the box (repeatable)
   -e KEY=VALUE         set an environment variable (repeatable)

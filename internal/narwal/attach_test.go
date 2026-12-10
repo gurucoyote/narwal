@@ -269,3 +269,56 @@ func TestListenConsoleRebinds(t *testing.T) {
 	}
 	again.Close()
 }
+
+// A box without a terminal keeps a pipe for stdin: what a client sends has to
+// arrive there, byte for byte, and a client that speaks nonsense must not take the
+// pipe with it.
+func TestConsoleInputFeedsStdin(t *testing.T) {
+	dir := t.TempDir()
+	f, err := listenConsole(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := consoleListener(f)
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	go consoleInputOnly(ln, w)
+	t.Cleanup(func() { ln.Close(); w.Close() })
+
+	conn, err := net.Dial("unix", filepath.Join(dir, consoleSock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := writeConsoleInput(conn, []byte("hallo-box\n")); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len("hallo-box\n"))
+	r.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(r, got); err != nil {
+		t.Fatalf("the stdin pipe heard nothing: %v", err)
+	}
+	if string(got) != "hallo-box\n" {
+		t.Fatalf("the pipe read %q", got)
+	}
+
+	// A resize frame makes no sense without a terminal and must not end the box.
+	if err := writeConsoleResize(conn, 30, 100); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeConsoleInput(conn, []byte("weiter\n")); err != nil {
+		t.Fatal(err)
+	}
+	next := make([]byte, len("weiter\n"))
+	r.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(r, next); err != nil {
+		t.Fatalf("the pipe stopped after a resize: %v", err)
+	}
+}

@@ -274,7 +274,10 @@ Was attach nicht tut, und das sagt es auch:
   Docker wuerde hier genau diesen Strom zeigen. Satz statt stiller Fehlschlag.
 - Eine Box, die im Vordergrund mit `-t` laeuft, hat ein Terminal, aber der
   startende narwal haelt es; ein zweiter Leser waere eine Luege.
-- `-d -i` ohne `-t` (stdin offen halten, Anhaengen ohne Terminal) ist der
-  feinere Schnitt, den kern macht: dort haengt attach am stdin und liest die
-  Ausgabe aus dem Log. narwal nicht - ein Ticket dafuer ist der naechste Schritt,
-  nicht stillschweigend "geht nicht".
+- `-d -i` ohne `-t` ist gebaut (narwal-668, 10.12.2026): die Box bekommt eine
+  Pipe auf stdin, der Init schreibt hinein, was ein Client sendet, und attach
+  liest die Ausgabe aus dem Log ab der Endposition - kerns feinerer Schnitt,
+  ohne pty. Der Anhaenger schaltet cbreak (-ICANON, -IXON): das Terminal echot
+  weiter, jedes Byte geht sofort durch, und das Abloese-Paar kommt an (im
+  Kochmodus frisst die Zeilenregel ^Q). `stdin_open: true` in compose setzt
+  dasselbe Feld, ein Dienst ist damit anhaengbar.

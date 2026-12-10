@@ -1786,3 +1786,28 @@ Ablehnungen (gemessen):
                                        it holds it", Exit 1
     attach ohne Namen               -> "name a box", Exit 2
     attach mit Pipe auf stdin       -> "the input device is not a TTY", Exit 1
+
+## attach ohne Terminal: -d -i (10.12.2026)
+
+Boxen ohne pty, stdin bleibt offen (`run -d -i`), Anhaenger ueber ein echtes
+Terminal (python pty.fork). Die Box schreibt weiter ins Log; attach liest ab der
+Endposition mit.
+
+    narwal run -d -i --name si1 alpine:3.20 sh -c 'while read l; do echo "hat:$l"; done'
+    narwal attach si1
+      -> "hallo-box" getippt  ->  "hat:hallo-box" erscheint sofort
+      -> "zweite"             ->  "hat:zweite"
+      -> Strg-P Strg-Q        ->  "read escape sequence", Exit 1, Box laeuft weiter
+    narwal logs si1           -> hat:hallo-box, hat:zweite
+
+    Box `sh -c 'read l; exit 5'`, attach, eine Zeile ->
+      attach endet mit Exit 5 (der Code der Box)
+
+    compose-Dienst mit stdin_open: true, attach compi, "zeile" ->
+      "got:zeile" im Terminal und im Log
+
+Nebenbefund, gemessen: im Kochmodus frisst die Zeilenregel ^Q (IXON), das
+Abloese-Paar kommt dort nie an. Deshalb schaltet der Anhaenger auf cbreak
+(-ICANON, -IXON): jedes Byte geht sofort durch, das Terminal echot weiter (die
+Box hat ja kein pty, das echon koennte), und Strg-P Strg-Q funktioniert.
+Voller Rohmodus waere falsch: der Anhaenger tippte blind.

@@ -63,33 +63,38 @@ type runSpec struct {
 	// Labels are the box's own; the API filters on them and a tool finds its
 	// boxes again by them, the way docker's label filter works.
 	Labels map[string]string `json:"labels,omitempty"`
-	// Tty asks for a terminal on the program's stdio. Docker's rule holds: a
-	// detached box keeps none, because nobody would read it.
+	// Tty asks for a terminal on the program's stdio. A detached box holds it and
+	// offers it on a socket, so "narwal attach" can take it later.
 	Tty bool `json:"tty,omitempty"`
+	// Stdin is docker's OpenStdin: the program's stdin stays open after a
+	// detached start, and "narwal attach" writes into it. A box with a terminal
+	// has it by definition - typing has to arrive somewhere.
+	Stdin bool `json:"stdin,omitempty"`
 }
 
 // runRun parses "narwal run" and starts the box.
 func runRun(args []string, stdin, stdout, stderr *os.File) int {
 	var (
-		name     string
-		detach   bool
-		tty      bool
-		autoRM   bool
-		shell    bool
-		rootfs   string
-		netMode  = "none"
-		hostname string
-		workdir  string
-		mounts   []mountSpec
-		envs     []string
-		ports    []string
-		network  = defaultNetName
-		userFlag string
-		userns   string
-		seccomp  string
-		labels   map[string]string
-		image    string
-		cmdArgs  []string
+		name      string
+		detach    bool
+		tty       bool
+		stdinOpen bool
+		autoRM    bool
+		shell     bool
+		rootfs    string
+		netMode   = "none"
+		hostname  string
+		workdir   string
+		mounts    []mountSpec
+		envs      []string
+		ports     []string
+		network   = defaultNetName
+		userFlag  string
+		userns    string
+		seccomp   string
+		labels    map[string]string
+		image     string
+		cmdArgs   []string
 
 		healthCmd         string
 		healthCmdSet      bool
@@ -225,8 +230,10 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 			tty = true
 			continue
 		case "-i", "--interactive":
-			// -i alone changes nothing: a foreground run passes the caller's
-			// stdin through already, which is what docker's -i keeps open.
+			// A foreground run passes the caller's stdin through anyway; with -d
+			// this is what keeps the program's stdin open for "narwal attach"
+			// (docker's OpenStdin, and the same flag in docker compose).
+			stdinOpen = true
 			continue
 		case "--rm":
 			autoRM = true
@@ -482,6 +489,7 @@ func runRun(args []string, stdin, stdout, stderr *os.File) int {
 		Seccomp:  seccomp,
 		Labels:   labels,
 		Tty:      tty,
+		Stdin:    stdinOpen || tty,
 		Health:   boxHealth,
 	}
 	if err := writeSpec(dir, spec); err != nil {
@@ -767,10 +775,26 @@ func initBox(args []string, stderr *os.File) int {
 		ttyMaster, ttySlave = master, slave
 	}
 
-	// Detached with -t: there is no terminal on this side, so the master is
-	// offered on the socket the host handed us as fd 3. A box whose own stdin is
-	// a terminal keeps the simpler path - its caller is the reader.
-	if spec.Tty && !isTerminal(os.Stdin) {
+	// A box that keeps its stdin open without a terminal gets a pipe: the program
+	// reads it, this init writes into it whatever a client sends over the socket
+	// (dockers -i, and kerns broker does the same with its pipe). Output needs
+	// nothing here - it is the log, and attach reads it there.
+	var stdinR, stdinW *os.File
+	if !spec.Tty && spec.Stdin {
+		r, w, err := os.Pipe()
+		if err != nil {
+			fmt.Fprintf(stderr, "narwal: init: no stdin pipe: %v\n", err)
+			markExited(exitFile, 125)
+			return 125
+		}
+		stdinR, stdinW = r, w
+		defer stdinW.Close()
+	}
+
+	// Detached: there is no terminal on this side, so the terminal (or the pipe)
+	// is offered on the socket the host handed us as fd 3. A box whose own stdin
+	// is a terminal keeps the simpler path - its caller is the reader.
+	if (spec.Tty || spec.Stdin) && !isTerminal(os.Stdin) {
 		f := os.NewFile(3, "console")
 		ln, err := consoleListener(f)
 		f.Close()
@@ -789,6 +813,9 @@ func initBox(args []string, stderr *os.File) int {
 	if ttySlave != nil {
 		// One stream, as docker's -t makes it.
 		child.Stdin, child.Stdout, child.Stderr = ttySlave, ttySlave, ttySlave
+	}
+	if stdinR != nil {
+		child.Stdin = stdinR
 	}
 	// A terminal needs a session leader that owns it, or /dev/tty stays ENXIO
 	// and Ctrl-C never reaches the program. The spec asks for it, the box's own
@@ -815,6 +842,14 @@ func initBox(args []string, stderr *os.File) int {
 	}
 
 	programStarted.Store(true)
+	if stdinR != nil {
+		// The program owns the read end now; what a client sends goes into the
+		// write end, which this init keeps for as long as the box lives.
+		stdinR.Close()
+		if consoleLn != nil {
+			go consoleInputOnly(consoleLn, stdinW)
+		}
+	}
 	if ttySlave != nil {
 		// The program owns the slave now. The master is relayed to the pipes
 		// the host gave us; the deferred close drains what the box still wrote

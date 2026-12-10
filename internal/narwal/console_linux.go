@@ -212,3 +212,25 @@ func ttyRelayConsole(master *os.File, logOut io.Writer, ln net.Listener, done <-
 	clients = map[net.Conn]struct{}{}
 	mu.Unlock()
 }
+
+// consoleInputOnly is the accept loop of a box that has stdin but no terminal:
+// what a client types goes into the program's stdin, and the client reads the
+// program's output from the log. There is nothing to fan out, so no client
+// bookkeeping - the pipe is the shared thing, and the kernel queues it.
+func consoleInputOnly(ln net.Listener, stdin *os.File) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		if !sameUser(c) {
+			fmt.Fprint(c, "narwal: this stdin belongs to another user\r\n")
+			c.Close()
+			continue
+		}
+		go func(c net.Conn) {
+			serveConsoleInput(stdin, c)
+			c.Close()
+		}(c)
+	}
+}

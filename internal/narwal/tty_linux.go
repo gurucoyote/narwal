@@ -243,3 +243,26 @@ func ttyRelay(master, in, out *os.File, ctrl *os.File, done <-chan struct{}) {
 	}
 	master.Close()
 }
+
+// makeCbreak takes the line discipline out of the way without taking the echo
+// with it: a typed byte arrives at once, the terminal still shows what was
+// typed, and ^Q is not eaten by flow control. That is what an attachment to a box
+// without a terminal needs - the box has no pty to echo, so the caller's terminal
+// has to ("cooked" would delay every byte until Enter and swallow the detach pair;
+// full raw would make the caller type blind).
+func makeCbreak(f *os.File) (func(), error) {
+	fd := int(f.Fd())
+	old, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	if err != nil {
+		return nil, err
+	}
+	cbreak := *old
+	cbreak.Lflag &^= unix.ICANON
+	cbreak.Iflag &^= unix.IXON
+	cbreak.Cc[unix.VMIN] = 1
+	cbreak.Cc[unix.VTIME] = 0
+	if err := unix.IoctlSetTermios(fd, unix.TCSETS, &cbreak); err != nil {
+		return nil, err
+	}
+	return func() { _ = unix.IoctlSetTermios(fd, unix.TCSETS, old) }, nil
+}
