@@ -48,12 +48,25 @@ verändert.
   stimmt.
 - Geräte (devices), GPU, privileged, cap_add, shm_size, ulimits, sysctls,
   tmpfs, dns, dns_search, extra_hosts, networks als mehr als ein Netz je
-  Dienst, network_mode, ipc, pid, stdin_open und tty: alles Dinge, die in
-  einem Namensraum ohne Daemon keinen festen Ort haben.
+  Dienst, network_mode, ipc, pid: alles Dinge, die in einem Namensraum ohne
+  Daemon keinen festen Ort haben.
 - Benannte Volumes: volumes am Projekt sind kein Store bei uns. Bind-Mounts
   genügen, weil narwal ohnehin lokal läuft.
 - build.args, build.cache_from, build.pull: der Build ist unser eigener und
   hat seine Grenzen; was er nicht kann, steht in docs/measurements.md.
+
+## tty und stdin_open
+
+`tty: true` wird gelesen und dann mit einem Satz abgelehnt: compose startet
+seine Dienste abgekoppelt, ein Terminal ohne Leser füllt den pty-Puffer und der
+Programm-Schreibaufruf blockiert. Eine interaktive Box gibt es über
+`narwal run -t`; ein Terminal an eine laufende Box zu hängen fehlt noch
+(narwal-zlq).
+
+`stdin_open` wird angenommen und ändert nichts: eine abgekoppelte Box läuft mit
+/dev/null auf stdin, genau wie bei dockers compose. Der Wert steht im Struct,
+damit die Datei nichts Unbekanntes enthält, und im Log der Box sieht man das
+Ergebnis (`test -t 0` sagt nein).
 
 ## Regel
 

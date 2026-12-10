@@ -1679,3 +1679,50 @@ Ein Fehler auf dem Weg, der ohne -t nie auftrat: die Spec-Pipe landete von selbs
 auf fd 8, und der Dup2 auf denselben Deskriptor antwortet EINVAL (dup3). Die
 Uebergabe prueft jetzt, ob der Deskriptor schon auf der Zielnummer sitzt, und
 laesst ihn sonst dort.
+
+## PTY: exec mit Tty ueber die Docker-API (10.12.2026)
+
+Server: `narwal api --listen unix://.../api.sock`, Box `apibox` (alpine, detached),
+Client von Hand (socket, HTTP/1.1, gehijackte Verbindung).
+
+    POST /containers/apibox/exec  {"Cmd":["sh","-c","test -t 0 && echo stdin-tty; tty; stty size; echo fertig"],
+                                   "Tty":true,"AttachStdout":true}
+      -> 201 Created
+
+    POST /exec/<id>/start  {"Tty":true,"ConsoleSize":[33,111]}
+      -> 101 UPGRADED, danach roh:
+         stdin-tty
+         /dev/pts/0
+         33 111
+         fertig
+      kein Rahmenkopf am Anfang (Byte 1 statt 0x01)
+
+    # Gegenprobe ohne Tty
+    POST /exec/<id2>/start {}   -> erster Frame-Kopf 01 00 00 00 00 00 00 09
+
+    # Refusals
+    POST /containers/create {"Tty":true,...}
+      -> 400 "a box started through the API runs detached, so a TTY would have no
+         reader. Start it with \"narwal run -t\" for a terminal; attaching one to
+         a running box is not implemented yet"
+    POST /exec/<ohne-tty>/start {"Tty":true}   -> 400 "this exec was created
+         without a Tty ..."
+
+## compose: tty und stdin_open (10.12.2026)
+
+    services: {web: {image: alpine:3.20, command: ["sleep","60"], tty: true}}
+    narwal compose ... up -d
+      -> narwal compose: service "web": tty: true needs an attached terminal,
+         and compose starts services detached - a terminal nobody reads stalls
+         the program. Use "narwal run -t" for an interactive box; attaching a
+         terminal to a running box is not implemented yet   rc=1
+
+    services: {stdopen: {image: alpine:3.20, stdin_open: true, tty: false,
+               command: ["sh","-c","test -t 0 || echo stdin-ist-null; sleep 60"]}}
+    narwal compose ... up -d   -> Started stdopen (stdopen)   rc=0
+    narwal compose ... logs    -> stdin-ist-null
+
+Fallstrick auf dem Weg: der Vorab-Blick mit `*yaml.Node` kann einen Skalar nicht
+aufnehmen ("cannot unmarshal !!bool `true` into yaml.Node"); der Fehler wurde
+verschluckt und die Pruefung lief nie. Die tty-Ablehnung sitzt jetzt nach dem
+Decode im typisierten Struct (TestComposeRefusesTty).

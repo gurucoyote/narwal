@@ -30,8 +30,10 @@ func TestAPIExecRefusals(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode
 	}
-	if code := post("/containers/stopped/exec", `{"Cmd":["id"],"Tty":true}`); code != http.StatusBadRequest {
-		t.Errorf("tty: %d, want 400", code)
+	// A Tty is allowed now - the command gets a real terminal - so the only
+	// refusal left for this request is the stopped box.
+	if code := post("/containers/stopped/exec", `{"Cmd":["id"],"Tty":true}`); code != http.StatusConflict {
+		t.Errorf("tty on a stopped box: %d, want 409", code)
 	}
 	if code := post("/containers/stopped/exec", `{"Cmd":[]}`); code != http.StatusBadRequest {
 		t.Errorf("no cmd: %d, want 400", code)
@@ -44,6 +46,20 @@ func TestAPIExecRefusals(t *testing.T) {
 	}
 	if code := post("/exec/doesnotexist/json", `{}`); code != http.StatusNotFound {
 		t.Errorf("unknown exec json: %d, want 404", code)
+	}
+
+	// A Tty that was not asked for at create time cannot be switched on at
+	// start: the stream would change shape halfway through.
+	own := &apiServer{execs: map[string]*apiExecSession{"e1": {ID: "e1", Box: "stopped"}}}
+	ownSrv := httptest.NewServer(own)
+	defer ownSrv.Close()
+	resp, err := http.Post(ownSrv.URL+"/exec/e1/start", "application/json", strings.NewReader(`{"Tty":true,"Detach":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("tty at start without tty at create: %d, want 400", resp.StatusCode)
 	}
 }
 

@@ -46,14 +46,20 @@ Dazu, weil ein Agent ohne sie seine Boxen nicht wiederfindet: `run -l K=V`,
 
 Schritt 2 ist ebenfalls gebaut (`api_lifecycle.go`) und gemessen: `create`
 (Spezifikation, Namen, Labels, Binds; Refusals für TTY, Limits, Devices,
-Privileged, fremde NetworkModes und Restart-Policies), `start` (304 wenn er
+Privileged, fremde NetworkModes und Restart-Policies; Tty, weil eine über die
+API gestartete Box abgekoppelt läuft und ein Terminal ohne Leser hätte), `start` (304 wenn er
 schon läuft), `wait` (Exit-Code), `kill` (Signal per Query), `stop` (SIGTERM,
 dann SIGKILL nach `t`), `DELETE` (409 ohne force bei laufender Box) und
 `/events` (create/start/die/destroy, dazu `health_status: <status>` beim Umschlag des Healthchecks; `?filters=` liest event, type und container und vergleicht beim event-Filter den Action-Namen, so dass `event=health_status` auch `health_status: healthy` trifft). Boxen in diesem Zustand führt `narwal ps`
 als "Created", bis sie laufen.
 
 Schritt 3 ist gebaut (`api_exec.go`): `exec` (create/start mit gehijackter
-Verbindung, Exit-Code über `/exec/{id}/json`, stdin kommt an), `attach`
+Verbindung, Exit-Code über `/exec/{id}/json`, stdin kommt an), `exec` mit
+`"Tty": true` (der Befehl bekommt ein echtes Terminal in der Box; die Ausgabe
+geht dann roh über die Verbindung statt in Rahmen, und `ConsoleSize` im
+Start-Body setzt die Größe - ein Tty beim Start, das beim Create nicht bestellt
+wurde, wird mit 400 abgelehnt, weil der Strom sonst mitten drin die Form
+wechselt), `attach`
 (Logstrom im Rahmenformat, stdin wird mit Grund abgelehnt) und `archive`
 (tar hinein und heraus, mit dem Stat-Kopf, den die SDK liest; der Pfad kann die
 Box nicht verlassen). Gemessen mit der Go-SDK und mit dem docker-CLI 27.3.1 aus

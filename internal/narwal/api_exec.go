@@ -32,6 +32,10 @@ type apiExecSession struct {
 	User    string
 	Workdir string
 	Stdin   bool
+	// Tty asks for a terminal on the command. The API has none of its own, so
+	// the size comes from ConsoleSize in the start body and a client that wants
+	// to resize opens a new exec (docker's clients do the same with Tty).
+	Tty bool
 
 	mu       sync.Mutex
 	running  bool
@@ -84,10 +88,6 @@ func (s *apiServer) serveExecCreate(w http.ResponseWriter, r *http.Request, ref 
 		apiError(w, http.StatusBadRequest, fmt.Sprintf("the exec body is not readable: %v", err))
 		return
 	}
-	if body.Tty {
-		apiError(w, http.StatusBadRequest, "narwal does not allocate a TTY: the command's output is a pipe. Remove Tty/-t")
-		return
-	}
 	if len(body.Cmd) == 0 {
 		apiError(w, http.StatusBadRequest, "the exec request names no Cmd")
 		return
@@ -104,6 +104,7 @@ func (s *apiServer) serveExecCreate(w http.ResponseWriter, r *http.Request, ref 
 	sess := &apiExecSession{
 		ID: newID(), Box: filepath.Base(dir), Argv: body.Cmd,
 		Env: body.Env, User: body.User, Workdir: body.WorkingDir, Stdin: body.AttachStdin,
+		Tty: body.Tty,
 	}
 	s.mu.Lock()
 	if s.execs == nil {
@@ -127,12 +128,14 @@ func (s *apiServer) serveExecStart(w http.ResponseWriter, r *http.Request, id st
 	var body struct {
 		Detach bool `json:"Detach"`
 		Tty    bool `json:"Tty"`
+		// ConsoleSize is [rows, columns]; docker's clients send it with Tty.
+		ConsoleSize [2]uint16 `json:"ConsoleSize"`
 	}
 	if r.Body != nil {
 		json.NewDecoder(r.Body).Decode(&body)
 	}
-	if body.Tty {
-		apiError(w, http.StatusBadRequest, "narwal does not allocate a TTY")
+	if body.Tty && !sess.Tty {
+		apiError(w, http.StatusBadRequest, "this exec was created without a Tty, so starting it with Tty would change its stream halfway. Create it with Tty")
 		return
 	}
 	sess.mu.Lock()
@@ -146,7 +149,7 @@ func (s *apiServer) serveExecStart(w http.ResponseWriter, r *http.Request, id st
 
 	if body.Detach {
 		go func() {
-			code, _ := execInBox(sess.Box, sess.Argv, sess.Env, sess.User, sess.Workdir, nil, io.Discard, io.Discard, false)
+			code, _ := execInBox(sess.Box, sess.Argv, sess.Env, sess.User, sess.Workdir, nil, io.Discard, io.Discard, execTTY{On: sess.Tty})
 			sess.finish(code)
 		}()
 		w.WriteHeader(http.StatusOK)
@@ -164,8 +167,14 @@ func (s *apiServer) serveExecStart(w http.ResponseWriter, r *http.Request, id st
 	if sess.Stdin {
 		stdin = brw
 	}
+	// With a terminal there is no multiplexing: docker's tty stream is the raw
+	// bytes both ways, and a frame header would land in the client's terminal.
+	var out io.Writer = apiFrameWriter{conn}
+	if sess.Tty {
+		out = conn
+	}
 	code, err := execInBox(sess.Box, sess.Argv, sess.Env, sess.User, sess.Workdir,
-		stdin, apiFrameWriter{conn}, apiFrameWriter{conn}, false)
+		stdin, out, out, execTTY{On: sess.Tty, Rows: body.ConsoleSize[0], Cols: body.ConsoleSize[1]})
 	if err != nil {
 		// The connection is already handed over; the message goes into the
 		// stream as docker does it, after the frames.
@@ -196,7 +205,7 @@ func (s *apiServer) serveExecInspect(w http.ResponseWriter, r *http.Request, id 
 	apiJSON(w, map[string]any{
 		"ID": id, "Running": running, "ExitCode": code, "ContainerID": sess.Box,
 		"ProcessConfig": map[string]any{
-			"entrypoint": entrypoint, "arguments": args, "tty": false,
+			"entrypoint": entrypoint, "arguments": args, "tty": sess.Tty,
 			"user": sess.User, "privileged": false,
 		},
 		"OpenStdin": sess.Stdin, "OpenStderr": true, "OpenStdout": true,

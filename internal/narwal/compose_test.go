@@ -224,3 +224,32 @@ func TestDeployIsRefused(t *testing.T) {
 		t.Fatalf("deploy must be refused with the pointer to docker, got %v", err)
 	}
 }
+
+// A compose box runs detached, so tty: true is read and then refused in words
+// instead of being ignored - a terminal nobody reads stalls the program.
+func TestComposeRefusesTty(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "compose.yaml")
+	body := "services:\n  web:\n    image: alpine:3.20\n    tty: true\n"
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadCompose(p)
+	if err == nil || !strings.Contains(err.Error(), "tty: true") {
+		t.Fatalf("want a refusal naming tty, got %v", err)
+	}
+	// tty: false is the default and must stay accepted.
+	if err := os.WriteFile(p, []byte("services:\n  web:\n    image: alpine:3.20\n    tty: false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadCompose(p); err != nil {
+		t.Fatalf("tty: false refused: %v", err)
+	}
+	// stdin_open changes nothing for a detached box, so it is accepted.
+	if err := os.WriteFile(p, []byte("services:\n  web:\n    image: alpine:3.20\n    stdin_open: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadCompose(p); err != nil {
+		t.Fatalf("stdin_open refused: %v", err)
+	}
+}

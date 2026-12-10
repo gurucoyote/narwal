@@ -196,7 +196,7 @@ func (s *apiServer) serveCreate(w http.ResponseWriter, r *http.Request) {
 func apiRefuseCreate(b apiCreateBody) string {
 	switch {
 	case b.Tty:
-		return "narwal does not allocate a TTY: a box's output is a pipe. Remove Tty/-t"
+		return "a box started through the API runs detached, so a TTY would have no reader. Start it with \"narwal run -t\" for a terminal; attaching one to a running box is not implemented yet"
 	case b.HostConfig.Privileged:
 		return "narwal does not run privileged boxes: they would be the caller with a different root"
 	case b.HostConfig.Memory > 0 || b.HostConfig.NanoCpus > 0:

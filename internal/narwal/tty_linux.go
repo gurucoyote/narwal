@@ -146,13 +146,15 @@ func startTTYControl(stdin *os.File) (*ttyControl, *os.File, error) {
 	}
 	c := &ttyControl{stdin: stdin, ctrl: ctrlW, restore: restore,
 		winch: make(chan os.Signal, 1), off: make(chan struct{})}
-	c.send()
+	rows, cols := c.size()
+	c.send(rows, cols)
 	signal.Notify(c.winch, syscall.SIGWINCH)
 	go func() {
 		for {
 			select {
 			case <-c.winch:
-				c.send()
+				rows, cols := c.size()
+				c.send(rows, cols)
 			case <-c.off:
 				return
 			}
@@ -170,10 +172,22 @@ func (c *ttyControl) size() (rows, cols uint16) {
 	return ws.Row, ws.Col
 }
 
+// startTTYControlFixed is the API's half: there is no terminal on this side, so
+// nothing to make raw and nothing to follow - only the size the client named in
+// ConsoleSize, and the client's own SIGWINCH is its business.
+func startTTYControlFixed(rows, cols uint16) (*ttyControl, *os.File, error) {
+	ctrlR, ctrlW, err := os.Pipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	c := &ttyControl{ctrl: ctrlW}
+	c.send(rows, cols)
+	return c, ctrlR, nil
+}
+
 // send writes one size frame: rows and columns, four bytes, big endian. A
 // broken pipe means the box is gone, which the exit path handles anyway.
-func (c *ttyControl) send() {
-	rows, cols := c.size()
+func (c *ttyControl) send(rows, cols uint16) {
 	var b [4]byte
 	binary.BigEndian.PutUint16(b[0:2], rows)
 	binary.BigEndian.PutUint16(b[2:4], cols)
@@ -186,8 +200,12 @@ func (c *ttyControl) stop() {
 	if c == nil {
 		return
 	}
-	signal.Stop(c.winch)
-	close(c.off)
+	if c.winch != nil {
+		signal.Stop(c.winch)
+	}
+	if c.off != nil {
+		close(c.off)
+	}
 	c.ctrl.Close()
 	if c.restore != nil {
 		c.restore()

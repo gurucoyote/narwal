@@ -51,6 +51,15 @@ type execSpec struct {
 	Tty bool `json:"tty,omitempty"`
 }
 
+// execTTY is the terminal an exec asks for: whether, and the size the client
+// named. The CLI fills the size from the caller's own terminal; the API takes it
+// from the start body, where a tool sends ConsoleSize.
+type execTTY struct {
+	On   bool
+	Rows uint16
+	Cols uint16
+}
+
 func runExec(args []string, stdin, stdout, stderr *os.File) int {
 	interactive := false
 	tty := false
@@ -109,7 +118,7 @@ rest:
 		return 1
 	}
 
-	code, err := execInBox(name, argv, envs, userFlag, "", stdin, stdout, stderr, tty)
+	code, err := execInBox(name, argv, envs, userFlag, "", stdin, stdout, stderr, execTTY{On: tty})
 	if err != nil {
 		fmt.Fprintf(stderr, "narwal exec: %v\n", err)
 	}
@@ -120,7 +129,7 @@ rest:
 // streams are io.Reader and io.Writer, not files, so the API can hand it a
 // socket instead of a terminal; the command line and the API share this one
 // implementation.
-func execInBox(name string, argv, envs []string, userFlag, workdir string, stdin io.Reader, stdout, stderr io.Writer, tty bool) (int, error) {
+func execInBox(name string, argv, envs []string, userFlag, workdir string, stdin io.Reader, stdout, stderr io.Writer, tty execTTY) (int, error) {
 	dir := boxDir(name)
 	st, err := readBoxState(dir)
 	if err != nil {
@@ -169,7 +178,7 @@ func execInBox(name string, argv, envs []string, userFlag, workdir string, stdin
 
 	b, err := json.Marshal(execSpec{PID: st.PID, Argv: argv, Env: env, Cwd: cwd,
 		UID: ids.UID, GID: ids.GID, Groups: ids.Groups,
-		KeepID: keepID, Seccomp: spec.Seccomp, Tty: tty})
+		KeepID: keepID, Seccomp: spec.Seccomp, Tty: tty.On})
 	if err != nil {
 		return 1, err
 	}
@@ -188,19 +197,38 @@ func execInBox(name string, argv, envs []string, userFlag, workdir string, stdin
 	cmd := exec.Command(exe, childArgs...)
 	cmd.Env = initEnv()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-	if tty {
-		// The caller's terminal goes into raw mode here; the box's helper owns
-		// the pty itself, and the resize channel reaches it as fd 3 (narwal-bay).
-		f, ok := stdin.(*os.File)
-		if !ok {
-			return 1, errNoTTY
+	if tty.On {
+		// The box's helper owns the pty itself; the resize channel reaches it as
+		// fd 3 (narwal-bay). A caller with a terminal gets raw mode and follows
+		// its size; a client through the API has none and sends ConsoleSize.
+		var ctrlR *os.File
+		var terr error
+		if f, ok := stdin.(*os.File); ok && isTerminal(f) {
+			tc, r, err := startTTYControl(f)
+			terr = err
+			if err == nil {
+				defer tc.stop()
+			}
+			ctrlR = r
+		} else {
+			rows, cols := tty.Rows, tty.Cols
+			if rows == 0 {
+				rows = 24
+			}
+			if cols == 0 {
+				cols = 80
+			}
+			tc, r, err := startTTYControlFixed(rows, cols)
+			terr = err
+			if err == nil {
+				defer tc.stop()
+			}
+			ctrlR = r
 		}
-		tc, ctrlR, err := startTTYControl(f)
-		if err != nil {
-			return 1, fmt.Errorf("no terminal: %w", err)
+		if terr != nil {
+			return 1, fmt.Errorf("no terminal: %w", terr)
 		}
 		defer ctrlR.Close()
-		defer tc.stop()
 		cmd.ExtraFiles = append(cmd.ExtraFiles, ctrlR)
 	}
 	if err := cmd.Run(); err != nil {
