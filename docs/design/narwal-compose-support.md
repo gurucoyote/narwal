@@ -57,11 +57,13 @@ verändert.
 
 ## tty und stdin_open
 
-`tty: true` wird gelesen und dann mit einem Satz abgelehnt: compose startet
-seine Dienste abgekoppelt, ein Terminal ohne Leser füllt den pty-Puffer und der
-Programm-Schreibaufruf blockiert. Eine interaktive Box gibt es über
-`narwal run -t`; ein Terminal an eine laufende Box zu hängen fehlt noch
-(narwal-zlq).
+`tty: true` gibt dem Programm des Dienstes ein Terminal, wie dockers tty. Der
+Dienst läuft abgekoppelt, also schreibt das Programm ins Log, ob jemand
+anhängt oder nicht, und ein Leser kann jederzeit dazukommen: `narwal attach`.
+Ein Terminal bringt den stdin mit (Tippen muss irgendwo ankommen), also braucht
+es kein `stdin_open` daneben. Gemessen 10.12.2026: Dienst mit `tty: true`,
+attach zeigt den Prompt, `stty size` 28x92, nach Resize 44x133, Ablösen mit
+Strg-P Strg-Q (Exit 1, Dienst läuft weiter), die Sitzung steht im Log.
 
 `stdin_open: true` ist dockers OpenStdin und heißt bei narwal dasselbe wie
 `-d -i`: der Dienst bekommt eine offene Pipe auf stdin, und `narwal attach`

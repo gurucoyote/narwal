@@ -366,8 +366,10 @@ func (ctx *composeRun) startService(name string, force, noBuild bool, stdout, st
 		User: svc.User, Labels: composeLabels(ctx.project, name, svc), Health: boxHealth,
 		// stdin_open: true is docker's OpenStdin - the service's stdin stays open,
 		// so "narwal attach" can type into it. Without it the box's stdin is
-		// /dev/null, which is what a detached service wants.
-		Stdin: svc.StdinOpen,
+		// /dev/null, which is what a detached service wants. tty: true brings its
+		// own stdin (typing has to arrive somewhere), so it is enough on its own.
+		Stdin: svc.StdinOpen || svc.Tty,
+		Tty:   svc.Tty,
 	}
 	b, err := json.Marshal(spec)
 	if err != nil {

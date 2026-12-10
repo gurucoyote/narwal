@@ -42,9 +42,10 @@ type composeService struct {
 	User          string              `yaml:"user,omitempty"`
 	Hostname      string              `yaml:"hostname,omitempty"`
 	Profiles      []string            `yaml:"profiles,omitempty"`
-	// Tty is docker's tty: true. A compose box runs detached, so a terminal
-	// would have no reader; the field is known so a file that sets it is
-	// answered in words instead of "field tty not found".
+	// Tty is docker's tty: true: the service's program gets a terminal. Since
+	// attach exists (narwal-zlq) nothing speaks against it in a detached box -
+	// what the program writes goes to the log whether somebody is attached or
+	// not, and a reader can come later.
 	Tty bool `yaml:"tty,omitempty"`
 	// StdinOpen is docker's stdin_open. A detached box runs with /dev/null on
 	// stdin, which is exactly what docker's compose does with it, so the field
@@ -214,17 +215,7 @@ func loadCompose(path string) (*composeProject, error) {
 	if len(p.Services) == 0 {
 		return nil, fmt.Errorf("%s: no services", filepath.Base(path))
 	}
-	// tty: true is read, not ignored - and then refused, because compose starts
-	// its services detached and a terminal without a reader stalls the program
-	// as soon as it writes more than the pty buffer holds. The check sits after
-	// the decode because a yaml.Node cannot hold a scalar (measured 10.12.2026:
-	// "cannot unmarshal !!bool `true` into yaml.Node", and the whole pre-pass
-	// was skipped without a word).
-	for name, svc := range p.Services {
-		if svc.Tty {
-			return nil, fmt.Errorf("service %q: tty: true needs an attached terminal, and compose starts services detached - a terminal nobody reads stalls the program. Use \"narwal run -t\" for an interactive box; attaching a terminal to a running box is not implemented yet", name)
-		}
-	}
+
 	names := make([]string, 0, len(p.Services))
 	for name := range p.Services {
 		names = append(names, name)

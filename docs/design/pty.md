@@ -125,10 +125,11 @@ viel Arbeit und haette keinen Vorteil; der Relay ist ausserdem das Stueck, das
 
 ## Compose
 
-`tty: true` und `stdin_open: true` sind heute unbekannte Felder und werden vom
-strengen Leser abgelehnt. Mit dem Feature werden zwei Felder im
-`composeService` daraus, die in `runSpec` landen; `tty: true` bei `-d` faellt
-unter dieselbe Ablehnung wie `run -d -t`.
+`tty: true` und `stdin_open: true` sind Felder im `composeService` und landen
+als `Tty` und `Stdin` im `runSpec`; ein Dienst ist damit anhaengbar. `tty: true`
+wurde bis zum Bau von attach abgelehnt, weil ein Terminal ohne Leser blockierte -
+das Argument ist mit dem Socket hinfaellig, und der Dienst schreibt ohnehin ins
+Log.
 
 ## Das Rad ist schon erfunden
 

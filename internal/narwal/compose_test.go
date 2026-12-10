@@ -225,18 +225,21 @@ func TestDeployIsRefused(t *testing.T) {
 	}
 }
 
-// A compose box runs detached, so tty: true is read and then refused in words
-// instead of being ignored - a terminal nobody reads stalls the program.
-func TestComposeRefusesTty(t *testing.T) {
+// tty: true used to be refused, because a detached box with a terminal had no
+// reader. With attach it has one on demand: the field has to reach the box.
+func TestComposeTakesTty(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "compose.yaml")
 	body := "services:\n  web:\n    image: alpine:3.20\n    tty: true\n"
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := loadCompose(p)
-	if err == nil || !strings.Contains(err.Error(), "tty: true") {
-		t.Fatalf("want a refusal naming tty, got %v", err)
+	proj, err := loadCompose(p)
+	if err != nil {
+		t.Fatalf("tty: true refused: %v", err)
+	}
+	if svc, ok := proj.Services["web"]; !ok || !svc.Tty {
+		t.Fatalf("tty: true did not arrive: %+v", proj.Services)
 	}
 	// tty: false is the default and must stay accepted.
 	if err := os.WriteFile(p, []byte("services:\n  web:\n    image: alpine:3.20\n    tty: false\n"), 0o644); err != nil {

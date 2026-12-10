@@ -1811,3 +1811,22 @@ Abloese-Paar kommt dort nie an. Deshalb schaltet der Anhaenger auf cbreak
 (-ICANON, -IXON): jedes Byte geht sofort durch, das Terminal echot weiter (die
 Box hat ja kein pty, das echon koennte), und Strg-P Strg-Q funktioniert.
 Voller Rohmodus waere falsch: der Anhaenger tippte blind.
+
+## compose: tty: true (10.12.2026)
+
+    services:
+      ct:
+        image: alpine:3.20
+        tty: true
+        command: ["sh", "-c", "exec sh"]
+
+    narwal compose -f ... up -d        -> Started ct (ct)
+    narwal attach ct                   -> Prompt / #
+    stty size                          -> 28 92
+    Resize auf 44x133, stty size       -> 44 133
+    Strg-P Strg-Q                      -> "read escape sequence", Exit 1
+    narwal ps / compose ps             -> Up / running (der Dienst laeuft weiter)
+    narwal logs ct                     -> die ganze Sitzung
+
+Ohne `stdin_open` daneben, weil ein Terminal den stdin mitbringt (`Stdin:
+StdinOpen || Tty`).
