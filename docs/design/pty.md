@@ -59,10 +59,11 @@ macht. Voraussetzung ist Punkt 3.
   narwal hat kein `attach`; ohne Daemon muesste der Init den Master ueber einen
   Socket im boxDir anbieten. Fuer den ersten Schritt: `-d` und `-t` zusammen mit
   einem Satz ablehnen, statt still einen pty ohne Leser zu hinterlassen.
-- `exec -t`: derselbe Bau im Aufrufer; der Slave geht als geerbte FDs in den
-  Re-Exec-Helfer, der die Namespaces betritt, `runChild` setzt `Setsid`/`Setctty`
-  auf dem Kind. Damit ist der Weg ueber `exec` der billigste: er braucht weder
-  Pivot noch Init-Aenderung.
+- `exec -t`: derselbe Bau in der Box. Mit -t laeuft der Befehl unter narwal
+  selbst in der Box (der nsenter-Pfad kann nicht relayen, weil er den Prozess
+  ersetzt), der Helfer oeffnet das pty, setzt `Setsid`/`Setctty` auf dem Kind und
+  reicht den Master ueber seine stdio durch; Groessen kommen ueber fd 3 (der
+  Aufrufer haengt ein Rohr als `ExtraFiles` an).
 - `-t` ohne echtes Terminal auf stdin (Pipe, Datei, Agent): wie Docker mit
   "the input device is not a TTY" mit Exit 1 ablehnen. Ein pty ohne Leser ist
   ein haengendes Programm, kein Feature.

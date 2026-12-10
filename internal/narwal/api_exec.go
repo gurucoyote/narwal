@@ -146,7 +146,7 @@ func (s *apiServer) serveExecStart(w http.ResponseWriter, r *http.Request, id st
 
 	if body.Detach {
 		go func() {
-			code, _ := execInBox(sess.Box, sess.Argv, sess.Env, sess.User, sess.Workdir, nil, io.Discard, io.Discard)
+			code, _ := execInBox(sess.Box, sess.Argv, sess.Env, sess.User, sess.Workdir, nil, io.Discard, io.Discard, false)
 			sess.finish(code)
 		}()
 		w.WriteHeader(http.StatusOK)
@@ -165,7 +165,7 @@ func (s *apiServer) serveExecStart(w http.ResponseWriter, r *http.Request, id st
 		stdin = brw
 	}
 	code, err := execInBox(sess.Box, sess.Argv, sess.Env, sess.User, sess.Workdir,
-		stdin, apiFrameWriter{conn}, apiFrameWriter{conn})
+		stdin, apiFrameWriter{conn}, apiFrameWriter{conn}, false)
 	if err != nil {
 		// The connection is already handed over; the message goes into the
 		// stream as docker does it, after the frames.

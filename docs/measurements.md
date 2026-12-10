@@ -1646,3 +1646,36 @@ Zweite Fassung, pty in der Box geoeffnet, Init reicht es ueber die Rohre durch:
          TTY   rc=1
     narwal run --name pty6 alpine:3.20 sh -c 'test -t 0 || echo stdin-pipe-ok'
       -> stdin-pipe-ok   rc=0   (ohne -t unveraendert)
+
+## PTY: exec -t in einer laufenden Box (10.12.2026)
+
+    narwal run --name exbox -d alpine:3.20 sleep 3600
+    # dann aus einem echten Terminal (pty.fork):
+    narwal exec -t exbox sh
+
+    test -t 0        -> stdin-tty
+    tty              -> /dev/pts/0
+    ls /dev/pts      -> "0  ptmx"
+    stty size        -> 28 96    (Terminal vorher auf 28x96 gesetzt)
+    # danach auf 42x150 gezogen
+    stty size        -> 42 150    (ohne Neustart)
+    sleep 30, 0x03   -> ^C, Prompt zurueck, echo noch-da -> noch-da
+    exit             -> rc 0
+
+    # Gegenproben
+    narwal exec exbox sh -c 'echo normal-ok; test -t 0 || echo kein-tty'
+      -> normal-ok / kein-tty    rc=0   (ohne -t unveraendert)
+    narwal exec -t exbox true </dev/null
+      -> narwal exec: -t needs a terminal on stdin: the input device is not a
+         TTY   rc=1
+    narwal exec -i exbox sh -c 'echo i-ok'  -> i-ok   rc=0
+
+Weg: mit -t laeuft der Befehl unter narwal selbst in der Box (der nsenter-Pfad
+kann nicht relayen, weil er den Prozess ersetzt). Der Helfer oeffnet das pty in
+der Box, gibt dem Programm den Slave mit Setsid/Setctty und reicht den Master
+ueber seine stdio durch; Groessen kommen wie bei run ueber fd 3.
+
+Ein Fehler auf dem Weg, der ohne -t nie auftrat: die Spec-Pipe landete von selbst
+auf fd 8, und der Dup2 auf denselben Deskriptor antwortet EINVAL (dup3). Die
+Uebergabe prueft jetzt, ob der Deskriptor schon auf der Zielnummer sitzt, und
+laesst ihn sonst dort.

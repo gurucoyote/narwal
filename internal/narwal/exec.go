@@ -46,10 +46,14 @@ type execSpec struct {
 	Inside bool `json:"inside,omitempty"`
 	// Seccomp is the box's setting: "" means the deny list, "off" means none.
 	Seccomp string `json:"seccomp,omitempty"`
+	// Tty asks for a terminal. The pair is opened by the helper inside the box,
+	// which then relays it to the stdio the CLI handed down (narwal-bay).
+	Tty bool `json:"tty,omitempty"`
 }
 
 func runExec(args []string, stdin, stdout, stderr *os.File) int {
 	interactive := false
+	tty := false
 	var envs []string
 	userFlag := ""
 	i := 0
@@ -58,6 +62,8 @@ func runExec(args []string, stdin, stdout, stderr *os.File) int {
 		switch {
 		case a == "-i" || a == "--interactive":
 			interactive = true
+		case a == "-t" || a == "--tty" || a == "-it" || a == "-ti":
+			tty = true
 		case a == "-e" || a == "--env":
 			if i+1 >= len(args) {
 				fmt.Fprintln(stderr, "narwal exec: -e needs a value")
@@ -89,7 +95,7 @@ func runExec(args []string, stdin, stdout, stderr *os.File) int {
 rest:
 	_ = interactive
 	if i >= len(args) {
-		fmt.Fprintln(stderr, "narwal exec: usage: narwal exec [-i] [-e K=V] NAME CMD [ARGS...]")
+		fmt.Fprintln(stderr, "narwal exec: usage: narwal exec [-i] [-t] [-e K=V] NAME CMD [ARGS...]")
 		return 2
 	}
 	name := args[i]
@@ -98,8 +104,12 @@ rest:
 		fmt.Fprintln(stderr, "narwal exec: no command given")
 		return 2
 	}
+	if tty && !isTerminal(stdin) {
+		fmt.Fprintf(stderr, "narwal exec: -t needs a terminal on stdin: %v\n", errNoTTY)
+		return 1
+	}
 
-	code, err := execInBox(name, argv, envs, userFlag, "", stdin, stdout, stderr)
+	code, err := execInBox(name, argv, envs, userFlag, "", stdin, stdout, stderr, tty)
 	if err != nil {
 		fmt.Fprintf(stderr, "narwal exec: %v\n", err)
 	}
@@ -110,7 +120,7 @@ rest:
 // streams are io.Reader and io.Writer, not files, so the API can hand it a
 // socket instead of a terminal; the command line and the API share this one
 // implementation.
-func execInBox(name string, argv, envs []string, userFlag, workdir string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+func execInBox(name string, argv, envs []string, userFlag, workdir string, stdin io.Reader, stdout, stderr io.Writer, tty bool) (int, error) {
 	dir := boxDir(name)
 	st, err := readBoxState(dir)
 	if err != nil {
@@ -159,7 +169,7 @@ func execInBox(name string, argv, envs []string, userFlag, workdir string, stdin
 
 	b, err := json.Marshal(execSpec{PID: st.PID, Argv: argv, Env: env, Cwd: cwd,
 		UID: ids.UID, GID: ids.GID, Groups: ids.Groups,
-		KeepID: keepID, Seccomp: spec.Seccomp})
+		KeepID: keepID, Seccomp: spec.Seccomp, Tty: tty})
 	if err != nil {
 		return 1, err
 	}
@@ -178,6 +188,21 @@ func execInBox(name string, argv, envs []string, userFlag, workdir string, stdin
 	cmd := exec.Command(exe, childArgs...)
 	cmd.Env = initEnv()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	if tty {
+		// The caller's terminal goes into raw mode here; the box's helper owns
+		// the pty itself, and the resize channel reaches it as fd 3 (narwal-bay).
+		f, ok := stdin.(*os.File)
+		if !ok {
+			return 1, errNoTTY
+		}
+		tc, ctrlR, err := startTTYControl(f)
+		if err != nil {
+			return 1, fmt.Errorf("no terminal: %w", err)
+		}
+		defer ctrlR.Close()
+		defer tc.stop()
+		cmd.ExtraFiles = append(cmd.ExtraFiles, ctrlR)
+	}
 	if err := cmd.Run(); err != nil {
 		return exitCode(err), nil
 	}
@@ -270,13 +295,12 @@ func initExec(args []string, stderr *os.File) int {
 		}
 		boxCwd := boxCwdOf(spec.PID, cwd)
 		run := spec.Argv
-		if spec.KeepID && !rootBox {
-			// nsenter enters the box as its root, and from there narwal starts
-			// the program one user namespace deeper - that is the only way to
-			// reach an id the box's outer mapping does not hold (setuid there
-			// answers EINVAL, measured 08.12.2026). The binary and the spec
-			// travel on inherited descriptors: neither the host path of this
-			// executable nor a host temp file exists inside the box.
+		if spec.Tty || (spec.KeepID && !rootBox) {
+			// nsenter replaces this process, so it cannot relay a terminal
+			// afterwards. With -t the command therefore runs under narwal
+			// itself inside the box, which opens the pty and relays it; the
+			// keep-id case already needed that helper for its extra user
+			// namespace.
 			if err := passSelfAndSpec(spec); err != nil {
 				fmt.Fprintf(stderr, "narwal exec: %v\n", err)
 				return 1
@@ -307,12 +331,12 @@ func passSelfAndSpec(spec execSpec) error {
 	if err != nil {
 		return err
 	}
-	defer self.Close()
-	if err := unix.Dup2(int(self.Fd()), selfFd); err != nil {
+	if err := handToChild(self, selfFd); err != nil {
+		self.Close()
 		return fmt.Errorf("hand the binary to the box: %v", err)
 	}
-	if _, err := unix.FcntlInt(uintptr(selfFd), unix.F_SETFD, 0); err != nil {
-		return err
+	if int(self.Fd()) != selfFd {
+		self.Close()
 	}
 	spec.Inside = true
 	b, err := json.Marshal(spec)
@@ -323,16 +347,35 @@ func passSelfAndSpec(spec execSpec) error {
 	if err != nil {
 		return err
 	}
-	defer r.Close()
 	if _, err := w.Write(b); err != nil {
 		w.Close()
+		r.Close()
 		return err
 	}
 	w.Close()
-	if err := unix.Dup2(int(r.Fd()), specFd); err != nil {
+	if err := handToChild(r, specFd); err != nil {
+		r.Close()
 		return fmt.Errorf("hand the spec to the box: %v", err)
 	}
-	if _, err := unix.FcntlInt(uintptr(specFd), unix.F_SETFD, 0); err != nil {
+	if int(r.Fd()) != specFd {
+		r.Close()
+	}
+	return nil
+}
+
+// handToChild puts f on the fixed number the helper inside the box expects and
+// clears close-on-exec. A descriptor that already sits on that number stays
+// there: dup3 answers EINVAL when both arguments are the same, and the number is
+// only a convention - with -t the pipe landed on 8 by itself (measured
+// 10.12.2026). The caller keeps it open; closing it here would take the number
+// away again.
+func handToChild(f *os.File, fd int) error {
+	if int(f.Fd()) != fd {
+		if err := unix.Dup2(int(f.Fd()), fd); err != nil {
+			return err
+		}
+	}
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, 0); err != nil {
 		return err
 	}
 	return nil
@@ -433,10 +476,33 @@ func runChild(spec execSpec, prog string, stderr *os.File) int {
 			return 1
 		}
 	}
+	// -t: the terminal is opened here, inside the box, and relayed to the stdio
+	// the CLI handed down - the same shape the box's init uses for run, and for
+	// the same reason: a pty from outside the box is a node the box cannot see
+	// (docs/design/pty.md). fd 3 is the resize channel.
+	var ttyMaster, ttySlave *os.File
+	if spec.Tty {
+		master, slavePath, err := openPTY()
+		if err != nil {
+			fmt.Fprintf(stderr, "narwal exec: no terminal: %v\n", err)
+			return 1
+		}
+		slave, err := os.OpenFile(slavePath, os.O_RDWR|syscall.O_NOCTTY, 0)
+		if err != nil {
+			master.Close()
+			fmt.Fprintf(stderr, "narwal exec: %v\n", err)
+			return 1
+		}
+		ttyMaster, ttySlave = master, slave
+	}
 	cmd := exec.Command(prog, spec.Argv[1:]...)
 	cmd.Dir = cwd
 	cmd.Env = spec.Env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if ttySlave != nil {
+		// One stream, as docker's -t makes it.
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = ttySlave, ttySlave, ttySlave
+	}
 	switch {
 	case spec.KeepID && !(spec.UID == 0 && spec.GID == 0):
 		cmd.SysProcAttr = keepIDAttr(userIDs{UID: spec.UID, GID: spec.GID})
@@ -446,6 +512,14 @@ func runChild(spec execSpec, prog string, stderr *os.File) int {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{
 			Uid: spec.UID, Gid: spec.GID, Groups: spec.Groups,
 		}}
+	}
+	if ttySlave != nil {
+		// The program becomes a session leader that owns the terminal; without
+		// it /dev/tty stays ENXIO and Ctrl-C has no foreground group to hit.
+		if cmd.SysProcAttr == nil {
+			cmd.SysProcAttr = &syscall.SysProcAttr{}
+		}
+		cmd.SysProcAttr.Setsid, cmd.SysProcAttr.Setctty, cmd.SysProcAttr.Ctty = true, true, 0
 	}
 
 	// nsenter forwards signals; the child has to get them too, or Ctrl-C in an
@@ -461,7 +535,26 @@ func runChild(spec execSpec, prog string, stderr *os.File) int {
 		}
 	}()
 
-	err := cmd.Run()
+	var err error
+	if ttySlave != nil {
+		if serr := cmd.Start(); serr != nil {
+			fmt.Fprintf(stderr, "narwal exec: %v\n", serr)
+			return 1
+		}
+		ttySlave.Close()
+		stop := make(chan struct{})
+		relayEnd := make(chan struct{})
+		go func() {
+			ttyRelay(ttyMaster, os.Stdin, os.Stdout, os.NewFile(3, "tty-control"), stop)
+			close(relayEnd)
+		}()
+		err = cmd.Wait()
+		// Drain what the program still wrote before this helper goes away.
+		close(stop)
+		<-relayEnd
+	} else {
+		err = cmd.Run()
+	}
 	if cmd.ProcessState == nil {
 		fmt.Fprintf(stderr, "narwal exec: %v\n", err)
 		if errors.Is(err, os.ErrNotExist) {
